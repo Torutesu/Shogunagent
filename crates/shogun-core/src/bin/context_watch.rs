@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! shogun-context-watch run --store DIR --project P --port N --token-file F --bundle ID [--bundle ID …]
+//!                          [--exclusions FILE]   # default DIR/exclusions.json
 //! shogun-context-watch run … --replay          # read scripted screens from stdin (Linux end-to-end check)
 //! shogun-context-watch pause|resume|stop --store DIR
 //! shogun-context-watch revoke --store DIR --bundle ID
@@ -15,7 +16,10 @@
 //! `run` prints one JSON status line per read decision (never captured text). The control file
 //! (`DIR/watch-control.json`) is how `pause`, `resume`, `revoke` and `stop` reach a running
 //! watcher; it is re-read every tick, and a malformed file pauses capture. The revision journal
-//! (`DIR/journal-<project>.json`) holds salted hashes only.
+//! (`DIR/journal-<project>.json`) holds salted hashes only. One watcher runs per store
+//! (`DIR/watch.lock`), so starting another cannot reset the controls of a running one. The user's
+//! capture exclusions (`exclusions.json`: apps and websites) apply on top of the built-in ones and
+//! are re-read when the file changes; a damaged file refuses the start, or pauses a running watcher.
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +29,7 @@ use serde_json::{json, Value};
 use shogun_core::capture::context_session::{ContextSession, Journal, PendingWrite};
 use shogun_core::capture::context_watch::{Control, Frontmost, Outcome, Sampler, Sink, WindowMeta, Watcher};
 use shogun_core::capture::control::now_ms;
-use shogun_core::capture::exclusion::ExclusionPolicy;
+use shogun_core::capture::exclusion::{load_policy, try_load_policy};
 
 /// Loop period when nothing happens; an Accessibility event ends the wait early.
 const POLL: Duration = Duration::from_millis(250);
@@ -246,8 +250,21 @@ fn run(args: &Args) -> io::Result<()> {
     }
     let replay = args.flag("--replay");
     let (control_path, journal_path) = store_paths(&store, Some(&project));
+    // One watcher per store: the lock is held for the life of this process and released by the OS
+    // when it exits, so a crash leaves no stale lock behind.
+    let lock = open_private(&store.join("watch.lock"))?;
+    if lock.try_lock().is_err() {
+        fail("Another watcher is running on this store. Stop it first (shogun-context-watch stop --store DIR).");
+    }
+    let exclusions_path = args.value("--exclusions").map_or_else(|| store.join("exclusions.json"), PathBuf::from);
+    let policy = if exclusions_path.exists() {
+        try_load_policy(&exclusions_path)
+            .unwrap_or_else(|| fail("The capture exclusions file cannot be read. Fix or remove it, then run again."))
+    } else {
+        load_policy(&exclusions_path)
+    };
     let journal = Journal::load(&journal_path, salt()).map_err(io::Error::other)?;
-    let mut session = ContextSession::new(ExclusionPolicy::new(), &project, "agent:mac", journal);
+    let mut session = ContextSession::new(policy, &project, "agent:mac", journal);
     for bundle in &bundles {
         if let Err(reason) = session.grant(bundle) {
             fail(&format!("{bundle} cannot be captured ({reason:?})."));
@@ -260,7 +277,8 @@ fn run(args: &Args) -> io::Result<()> {
     if replay {
         let mut watcher = Watcher::new(session, Replay::default(), sink)
             .with_control(control_path)
-            .with_journal(journal_path);
+            .with_journal(journal_path)
+            .with_exclusions(exclusions_path);
         let started = Instant::now();
         for (index, line) in io::stdin().lock().lines().enumerate() {
             let screen: Value = serde_json::from_str(&line?).unwrap_or(Value::Null);
@@ -277,11 +295,32 @@ fn run(args: &Args) -> io::Result<()> {
         }
         return Ok(());
     }
-    run_mac(session, sink, control_path, journal_path, &bundles)
+    let result = run_mac(session, sink, control_path, journal_path, exclusions_path, &bundles);
+    drop(lock);
+    result
+}
+
+/// Open (creating if needed) an owner-only file.
+fn open_private(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
 }
 
 #[cfg(target_os = "macos")]
-fn run_mac(session: ContextSession, sink: McpSink, control: PathBuf, journal: PathBuf, bundles: &[String]) -> io::Result<()> {
+fn run_mac(
+    session: ContextSession,
+    sink: McpSink,
+    control: PathBuf,
+    journal: PathBuf,
+    exclusions: PathBuf,
+    bundles: &[String],
+) -> io::Result<()> {
     use shogun_core::capture::ax_mac::MacSampler;
     if !MacSampler::is_trusted() {
         fail("Grant Accessibility to this terminal in System Settings → Privacy & Security, then run again.");
@@ -301,7 +340,10 @@ fn run_mac(session: ContextSession, sink: McpSink, control: PathBuf, journal: Pa
         return Ok(());
     }
     let sampler = MacSampler::new().ok_or_else(|| io::Error::other("Accessibility is unavailable."))?;
-    let mut watcher = Watcher::new(session, sampler, sink).with_control(control).with_journal(journal);
+    let mut watcher = Watcher::new(session, sampler, sink)
+        .with_control(control)
+        .with_journal(journal)
+        .with_exclusions(exclusions);
     let mut event = true;
     loop {
         let outcome = watcher.tick(Instant::now(), now_ms(), event);
@@ -316,7 +358,7 @@ fn run_mac(session: ContextSession, sink: McpSink, control: PathBuf, journal: Pa
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run_mac(_: ContextSession, _: McpSink, _: PathBuf, _: PathBuf, _: &[String]) -> io::Result<()> {
+fn run_mac(_: ContextSession, _: McpSink, _: PathBuf, _: PathBuf, _: PathBuf, _: &[String]) -> io::Result<()> {
     fail("Live capture needs macOS. Use --replay to drive the watcher with scripted screens.")
 }
 

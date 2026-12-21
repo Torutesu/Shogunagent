@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::context_session::{ContextSession, Decision, PendingWrite, Skip, WriteKind};
+use super::exclusion::{load_policy, try_load_policy};
 use super::focus_watch::FocusWatch;
 use super::secret_field::is_secret_field;
 use super::walk_policy::Role;
@@ -188,6 +189,11 @@ pub struct Watcher<S: Sampler, K: Sink> {
     pub sink: K,
     control_path: Option<PathBuf>,
     journal_path: Option<PathBuf>,
+    exclusions_path: Option<PathBuf>,
+    /// Modification time and length of the exclusions file last applied (`None` inside: missing).
+    exclusions_stamp: Option<Option<(std::time::SystemTime, u64)>>,
+    /// The exclusions file exists but cannot be read: capture stays suspended until it is fixed.
+    exclusions_broken: bool,
     applied: Control,
     locked: bool,
     focus: FocusWatch,
@@ -203,6 +209,9 @@ impl<S: Sampler, K: Sink> Watcher<S, K> {
             sink,
             control_path: None,
             journal_path: None,
+            exclusions_path: None,
+            exclusions_stamp: None,
+            exclusions_broken: false,
             applied: Control::default(),
             locked: false,
             focus: FocusWatch::new(),
@@ -218,6 +227,13 @@ impl<S: Sampler, K: Sink> Watcher<S, K> {
 
     pub fn with_journal(mut self, path: PathBuf) -> Self {
         self.journal_path = Some(path);
+        self
+    }
+
+    /// The user's capture exclusions (`exclusions.json`: apps, title words, websites). Re-read
+    /// whenever the file changes; a file that exists but cannot be read suspends capture.
+    pub fn with_exclusions(mut self, path: PathBuf) -> Self {
+        self.exclusions_path = Some(path);
         self
     }
 
@@ -253,8 +269,36 @@ impl<S: Sampler, K: Sink> Watcher<S, K> {
         !self.applied.stop
     }
 
+    /// Apply the exclusions file when it changed since the last tick.
+    fn apply_exclusions(&mut self) {
+        let Some(path) = &self.exclusions_path else { return };
+        let stamp = std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()));
+        if self.exclusions_stamp.as_ref() == Some(&stamp) {
+            return;
+        }
+        let policy = match stamp {
+            // Missing: the built-in exclusions (and any sealed user rules) still apply.
+            None => Some(load_policy(path)),
+            Some(_) => try_load_policy(path),
+        };
+        self.exclusions_stamp = Some(stamp);
+        match policy {
+            Some(policy) => {
+                self.exclusions_broken = false;
+                self.session.set_policy(policy);
+            }
+            None => {
+                self.exclusions_broken = true;
+                self.session.suspend();
+                self.retry.clear();
+            }
+        }
+    }
+
     fn suspended_by_controls(&self) -> bool {
-        self.applied.paused || self.locked
+        self.applied.paused || self.locked || self.exclusions_broken
     }
 
     fn send(&mut self, write: PendingWrite, attempts: u32) -> Outcome {
@@ -305,6 +349,7 @@ impl<S: Sampler, K: Sink> Watcher<S, K> {
             self.save_journal();
             return Outcome::Stopped;
         }
+        self.apply_exclusions();
         if !self.sampler.trusted() {
             // Lost permission ends the session: nothing read before may be saved.
             self.session.stop();
@@ -587,6 +632,32 @@ mod tests {
         let mut w = w.with_control(control.clone());
         Control { stop: true, ..Control::default() }.save(&control).expect("save");
         assert_eq!(w.tick(Instant::now(), 1, false), Outcome::Stopped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_exclusions_apply_while_running_and_a_damaged_file_suspends() {
+        let dir = std::env::temp_dir().join(format!("shogun-watch-excl-{}-{}", std::process::id(), super::super::control::now_ms()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let exclusions = dir.join("exclusions.json");
+        let (w, screen, store) = setup();
+        let mut w = w.with_exclusions(exclusions.clone());
+        let t = Instant::now();
+        // No file: built-in exclusions only, the granted app is read.
+        assert!(matches!(w.tick(t, 1, true), Outcome::Saved { .. }));
+
+        // The user excludes the app while the watcher runs: the next read is refused.
+        std::fs::write(&exclusions, format!(r#"{{"apps":["{APP}"],"websites":[]}}"#)).expect("write");
+        screen.0.borrow_mut().text = "Codename Falcon".into();
+        assert_eq!(w.tick(at(t, 250), 2, true), Outcome::Skipped { reason: Skip::Excluded });
+
+        // A damaged file never means "nothing excluded": capture is suspended until it is fixed.
+        std::fs::write(&exclusions, "{broken").expect("write");
+        assert_eq!(w.tick(at(t, 500), 3, true), Outcome::Skipped { reason: Skip::Suspended });
+        std::fs::write(&exclusions, r#"{"apps":[],"websites":[]}"#).expect("write");
+        screen.0.borrow_mut().text = "Project Mercury\n提出期限 6月24日".into();
+        assert!(matches!(w.tick(at(t, 750), 4, true), Outcome::Saved { .. }));
+        assert!(store.0.borrow().0.iter().all(|w| !w.content.contains("Falcon")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

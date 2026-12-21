@@ -61,7 +61,8 @@ session; nothing from them was copied.
   atomic replace). After a restart an unchanged window is not stored again.
 - **Revisit detection.** A revision already stored for the document, or the same content stored from
   any document, is a *revisit*: nothing is written, so an old June 18 document opened after the
-  June 24 change cannot appear newer than the change.
+  June 24 change cannot appear newer than the change. A copy whose content matches another
+  document keeps no baseline of its own, so its first edit is stored as a full checkpoint.
 - **Removals.** Lines that disappear from a stored document are stored as an `ax_removal` event.
 - **Provenance on every write**: source event id, application, document key, `ax://` source
   reference, revision, base revision, per-document sequence, observation time, project, actor,
@@ -72,10 +73,15 @@ session; nothing from them was copied.
 
 `crates/shogun-core/src/capture/context_watch.rs` (feature `desktop`, Linux-tested): the loop over a
 `Sampler` (screen) and a `Sink` (store). Each tick applies the control file (pause / resume /
-revoke / stop; a malformed file pauses), the lock state and the Accessibility permission; decides
+revoke / stop; a malformed file pauses), the user's `exclusions.json` when it changed (apps and
+websites on top of the built-in exclusions; a damaged file pauses), the lock state and the
+Accessibility permission; decides
 with `FocusWatch` whether a read is due; gates before reading; drops a read when focus moved
 during it; then confirm → save → commit, with a bounded retry queue (3 attempts, 16 writes)
-cleared on pause, lock and revoke. Roles map to the walk's roles in `classify_role`: secure and
+cleared on pause, lock and revoke. One watcher runs per store (`watch.lock`, an OS file lock released
+when the process exits), so starting a second one cannot reset a running watcher's controls. The
+macOS adapter resolves the bundle id from the live process path on every lookup (a reused pid never
+inherits a granted id) and cuts attribute strings longer than 64 Ki UTF-16 units to a prefix. Roles map to the walk's roles in `classify_role`: secure and
 secret-labelled fields, hidden elements, sheets and dialogs are skipped with their subtree.
 
 `crates/shogun-core/src/capture/ax_mac.rs` (feature `desktop`, macOS): raw FFI to
@@ -129,7 +135,8 @@ granted window; the June 24 correction stored and the reopened June 18 version n
 ungranted apps, a locked screen, a paused session (through the `pause` command), a revoked app
 (through `revoke`) and a lost Accessibility permission never reaching the store, `memory.recall`,
 `memory.search` or the server log; a secret redacted while the line next to it stays searchable;
-a save during a server outage retried after the restart and not duplicated; exactly four writes
+a save during a server outage retried after the restart and not duplicated; a second watcher on
+the same store refused; an app the user excludes while the watcher runs not stored; exactly four writes
 stored; a second agent identity reading the result with provenance; journal and control files
 holding no text. It does not call a model.
 

@@ -386,6 +386,13 @@ impl ContextSession {
         }
     }
 
+    /// Replace the exclusion policy (the user's rules changed while capture runs). Writes read
+    /// under the old policy are dropped, as for a revoke.
+    pub fn set_policy(&mut self, policy: ExclusionPolicy) {
+        self.policy = policy;
+        self.bump_epoch();
+    }
+
     pub fn journal(&self) -> &Journal {
         &self.journal
     }
@@ -522,8 +529,14 @@ impl ContextSession {
             self.baselines.insert(key, text);
             return Decision::Unchanged;
         }
-        let fingerprint = self.fingerprint_of(&text);
-        if record.seen.iter().any(|r| r == &revision) || self.journal.contents.contains(&fingerprint) {
+        if !record.seen.iter().any(|r| r == &revision) && self.journal.contents.contains(&self.fingerprint_of(&text)) {
+            // The same content was stored for *another* document (a copy, an attachment). Nothing
+            // new to store, but this document's baseline does not move: nothing was stored under
+            // it, so its first real change must be a full checkpoint, not a delta against text
+            // its own source never recorded.
+            return Decision::Revisit { revision };
+        }
+        if record.seen.iter().any(|r| r == &revision) {
             // An older revision is on screen again. It is already stored with its original time;
             // storing it again would make stale content look newest.
             self.baselines.insert(key.clone(), text);
@@ -845,6 +858,12 @@ mod tests {
         assert!(s.commit(new.idempotency_key(), 2));
         // The June 18 text opened again from a copy in another app.
         assert!(matches!(s.observe(&obs(OTHER, "Mercury brief (copy)", MERCURY)), Decision::Revisit { .. }));
+        // Nothing was stored under the copy, so its first edit stores its full text, with no base.
+        let edited = format!("{MERCURY}\nReviewer: Ken");
+        let first = write(s.observe(&obs(OTHER, "Mercury brief (copy)", &edited)));
+        assert_eq!(first.kind, WriteKind::Checkpoint);
+        assert_eq!(first.provenance.base_revision, None);
+        assert!(first.content.contains("Reviewer: Ken") && first.content.contains("6月18日"));
     }
 
     #[test]

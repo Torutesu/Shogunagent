@@ -30,13 +30,21 @@ use super::walk_policy::{walk, AxNode, Limits, Role};
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
 type CFTypeID = usize;
+type UniChar = u16;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CFRange {
+    location: CFIndex,
+    length: CFIndex,
+}
 type AXError = i32;
 const kAXErrorSuccess: AXError = 0;
 const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 /// Per-element AX messaging timeout (seconds), as in ShogunAI's adapter.
 const MESSAGING_TIMEOUT: f32 = 0.1;
-/// Longest attribute string read.
-const MAX_ATTRIBUTE_BYTES: CFIndex = 64 * 1024;
+/// Longest attribute string read, in UTF-16 units; a longer value is cut to this prefix.
+const MAX_ATTRIBUTE_UNITS: CFIndex = 64 * 1024;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -78,6 +86,8 @@ extern "C" {
     fn CFArrayGetValueAtIndex(array: CFTypeRef, index: CFIndex) -> CFTypeRef;
     fn CFStringCreateWithBytes(alloc: CFTypeRef, bytes: *const u8, len: CFIndex, encoding: u32, external: u8) -> CFTypeRef;
     fn CFStringGetLength(string: CFTypeRef) -> CFIndex;
+    fn CFStringGetCharacterAtIndex(string: CFTypeRef, index: CFIndex) -> UniChar;
+    fn CFStringCreateWithSubstring(alloc: CFTypeRef, string: CFTypeRef, range: CFRange) -> CFTypeRef;
     fn CFStringGetMaximumSizeForEncoding(length: CFIndex, encoding: u32) -> CFIndex;
     fn CFStringGetCString(string: CFTypeRef, buffer: *mut c_char, size: CFIndex, encoding: u32) -> u8;
     fn CFURLGetString(url: CFTypeRef) -> CFTypeRef;
@@ -137,7 +147,9 @@ fn cfstring(text: &str) -> Option<Owned> {
     Owned::new(unsafe { CFStringCreateWithBytes(std::ptr::null(), text.as_ptr(), len, kCFStringEncodingUTF8, 0) })
 }
 
-/// Copy a CFString into a Rust string (bounded). `ptr` is borrowed.
+/// Copy a CFString into a Rust string. `ptr` is borrowed. A value longer than
+/// [`MAX_ATTRIBUTE_UNITS`] is cut to that prefix (never split inside a surrogate pair) rather than
+/// dropped, so a long document still yields its beginning.
 fn string_from(ptr: CFTypeRef) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -148,8 +160,17 @@ fn string_from(ptr: CFTypeRef) -> Option<String> {
             return None;
         }
         let length = CFStringGetLength(ptr);
+        if length > MAX_ATTRIBUTE_UNITS {
+            let mut cut = MAX_ATTRIBUTE_UNITS;
+            if (0xD800..0xDC00).contains(&CFStringGetCharacterAtIndex(ptr, cut - 1)) {
+                cut -= 1;
+            }
+            // Create rule: the prefix is owned and released when `prefix` drops.
+            let prefix = Owned::new(CFStringCreateWithSubstring(std::ptr::null(), ptr, CFRange { location: 0, length: cut }))?;
+            return string_from(prefix.0);
+        }
         let size = CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8).saturating_add(1);
-        if size <= 0 || size > MAX_ATTRIBUTE_BYTES * 4 {
+        if size <= 0 {
             return None;
         }
         let mut buffer = vec![0u8; usize::try_from(size).ok()?];
@@ -331,7 +352,9 @@ extern "C" fn on_event(_observer: CFTypeRef, _element: CFTypeRef, _notification:
 /// The macOS sampler.
 pub struct MacSampler {
     system: Owned,
-    bundles: HashMap<i32, Option<String>>,
+    /// Bundle ids by `.app` path. Keyed by path, never by pid: a pid can be reused by another
+    /// process, and the path is re-read from the live process on every lookup.
+    bundles: HashMap<String, Option<String>>,
     observer: Option<(i32, Owned)>,
 }
 
@@ -352,11 +375,15 @@ impl MacSampler {
     }
 
     fn bundle_id(&mut self, pid: i32) -> Option<String> {
-        if let Some(cached) = self.bundles.get(&pid) {
+        let app_path = app_path_of(pid)?;
+        if let Some(cached) = self.bundles.get(&app_path) {
             return cached.clone();
         }
-        let id = bundle_id_of(pid);
-        self.bundles.insert(pid, id.clone());
+        let id = bundle_id_at(&app_path);
+        if self.bundles.len() >= 256 {
+            self.bundles.clear();
+        }
+        self.bundles.insert(app_path, id.clone());
         id
     }
 
@@ -393,8 +420,8 @@ impl MacSampler {
     }
 }
 
-/// The bundle id of the `.app` enclosing the process executable.
-fn bundle_id_of(pid: i32) -> Option<String> {
+/// The `.app` enclosing the live process's executable (read from the kernel on every call).
+fn app_path_of(pid: i32) -> Option<String> {
     let mut buffer = vec![0u8; 4096];
     // SAFETY: buffer is writable for its length.
     let len = unsafe { proc_pidpath(pid, buffer.as_mut_ptr().cast(), 4096) };
@@ -402,7 +429,11 @@ fn bundle_id_of(pid: i32) -> Option<String> {
     buffer.truncate(len);
     let path = String::from_utf8(buffer).ok()?;
     let end = path.find(".app/Contents/")? + 4;
-    let app_path = &path[..end];
+    Some(path[..end].to_string())
+}
+
+/// The bundle id of the `.app` at `app_path`.
+fn bundle_id_at(app_path: &str) -> Option<String> {
     let bytes = app_path.as_bytes();
     // SAFETY: valid UTF-8 path bytes; results follow the Create rule except the identifier (Get).
     unsafe {

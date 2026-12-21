@@ -12,6 +12,8 @@ What it checks (the automated halves of manual Tests 1-3 and 6 in docs/context-c
   3. Ungranted apps, secret text and fields, a paused or locked session, a revoked app and a lost
      Accessibility permission never reach the store, the reader, or the server log.
   6. A save that fails while the server is down is retried after the restart and not duplicated.
+  Also: a second watcher on the same store is refused (it cannot reset a running one's controls),
+  and the user's exclusions file applies to a running watcher.
 
     cargo build --profile fast -p shogun-core --features daemon-server --bin shogun-api
     cargo build -p shogun-core --features desktop --bin shogun-context-watch
@@ -169,6 +171,12 @@ def run(server, store, port):
         watch.control("revoke", "--bundle", OTHER)
         o = watch.screen(**mail, text=CODENAME + " after revoke")
         results.append(check("T3 revoked app stores nothing", o == {"outcome": "skipped", "reason": "not_granted", "saved": 3}, o))
+        second = subprocess.run(
+            [str(WATCH), "run", "--replay", "--store", str(store), "--project", project, "--port", str(port),
+             "--token-file", str(store / "mac"), "--bundle", APP],
+            input="", capture_output=True, text=True, timeout=30)
+        results.append(check("T3 a second watcher on the store is refused",
+                             second.returncode != 0 and "Another watcher" in second.stderr, second.stderr))
 
         # Test 6: the server goes away mid-session; the change is retried under the same key.
         server.stop()
@@ -180,6 +188,10 @@ def run(server, store, port):
         results.append(check("T6 retried after restart", saved(o) and o["kind"] == "addition", o))
         o = watch.screen(**pending)
         results.append(check("T6 committed change not stored again", o["outcome"] == "unchanged", o))
+        (store / "exclusions.json").write_text(json.dumps({"apps": [APP], "websites": []}))
+        o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " excluded")
+        results.append(check("T3 app excluded by the user while running stores nothing",
+                             o == {"outcome": "skipped", "reason": "excluded", "saved": 4}, o))
         o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " untrusted", trusted=False)
         results.append(check("T3 lost Accessibility permission stops the watcher", o["outcome"] == "stopped", o))
         results.append(check("exactly four writes stored", o["saved"] == 4, o))
