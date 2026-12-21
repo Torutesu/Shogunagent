@@ -18,7 +18,7 @@ description = "SHOGUN licence tokens: verify the signed, device-bound plan asser
 shogun-agents = { path = "../shogun-agents" }
 # Verification only — no signing key ever exists on the device (the private key lives on the
 # licence API). `rand_core` is not needed for verify, so default features stay off.
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 base64 = "0.22"
 serde_json = "1"
 # The hardware-derived device id (issue #777): SHA-256 of the platform UUID, so the id the
