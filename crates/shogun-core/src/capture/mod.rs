@@ -15,6 +15,9 @@
 //! - [`context_session`] — the standalone watcher's consented, document-scoped capture session:
 //!   per-app grants with an epoch that pause / revoke / lock bump, commit-after-persist baselines,
 //!   a body-free revision journal for restart and revisit detection, and per-write provenance.
+//! - [`context_watch`] — the watcher loop over a `Sampler` (screen) and a `Sink` (store): control
+//!   file, lock and permission handling, focus-driven reads, confirm → save → commit, retries.
+//!   [`ax_mac`] (macOS only) is its Accessibility sampler.
 //! - [`accessibility_gate`] — the Accessibility degraded mode: when setup may finish without the
 //!   permission, and when the degraded mode ends (FR-CAP-08 / FR-OB-04, #778).
 //!
@@ -27,7 +30,11 @@
 #[cfg(feature = "desktop")]
 pub mod accessibility_gate;
 #[cfg(feature = "desktop")]
+pub mod ax_mac;
+#[cfg(feature = "desktop")]
 pub mod context_session;
+#[cfg(feature = "desktop")]
+pub mod context_watch;
 pub mod dedup;
 pub mod control;
 pub mod exclusion;

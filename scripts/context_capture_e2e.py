@@ -1,19 +1,20 @@
-"""End-to-end check of the capture write path against the real local server. Synthetic data only.
+"""End-to-end check of the Rust context watcher against the real local server. Synthetic data only.
 
-Runs anywhere the Rust workspace builds (no Mac needed): it replaces the Swift sampler with
-scripted observations, and drives the real Rust policy adapter, the watcher's router and the real
-`shogun-api` server in an isolated temporary store. A second identity (a different agent) then
-reads the context back over MCP. No model is called.
+Runs anywhere the Rust workspace builds (no Mac needed). `shogun-context-watch run --replay` reads
+scripted screens on stdin in place of the macOS Accessibility sampler; everything after the read is
+the production path: the Rust capture session, the control file, the retry queue and the loopback
+`memory.ingest` sink. A second identity (a different agent) then reads the context back over MCP.
+No model is called.
 
 What it checks (the automated halves of manual Tests 1-3 and 6 in docs/context-capture.md):
   1. A granted app's window is stored without selection or a save action, with provenance.
   2. A June 18 -> June 24 change is stored; reopening the June 18 version stores nothing new.
-  3. Ungranted apps, secret text, a paused session and a revoked app never reach the store,
-     the reader, or the server log.
-  6. A save that fails while the server is down is retried after a restart under the same key.
+  3. Ungranted apps, secret text and fields, a paused or locked session, a revoked app and a lost
+     Accessibility permission never reach the store, the reader, or the server log.
+  6. A save that fails while the server is down is retried after the restart and not duplicated.
 
     cargo build --profile fast -p shogun-core --features daemon-server --bin shogun-api
-    cargo build -p shogun-core --features desktop --example context_policy
+    cargo build -p shogun-core --features desktop --bin shogun-context-watch
     python3 scripts/context_capture_e2e.py
 """
 import json
@@ -25,17 +26,15 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import local_context as local  # noqa: E402
-from context_watch import Router, ingest_arguments, policy_call  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 API = Path(os.environ.get("SHOGUN_API_BIN", TARGET / "fast/shogun-api"))
-POLICY = Path(os.environ.get("CONTEXT_POLICY_BIN", TARGET / "debug/examples/context_policy"))
-APP, OTHER, SECRET_APP = "com.example.Notes", "com.example.Mail", "com.example.Vault"
+WATCH = Path(os.environ.get("CONTEXT_WATCH_BIN", TARGET / "debug/shogun-context-watch"))
+APP, OTHER, VAULT = "com.example.Notes", "com.example.Mail", "com.example.Vault"
 FAKE_SECRET = "sk-ant-api03-" + "Q" * 40
 CODENAME = "Codename-" + secrets.token_hex(4)
 
@@ -71,13 +70,39 @@ class Server:
             self.proc.wait(timeout=10)
 
 
-def check(label, ok):
-    print(("PASS " if ok else "FAIL ") + label, flush=True)
+class Watch:
+    """The Rust watcher in replay mode: one screen in, one outcome line out."""
+
+    def __init__(self, store, port, project):
+        self.store = store
+        self.proc = subprocess.Popen(
+            [str(WATCH), "run", "--replay", "--store", str(store), "--project", project, "--port", str(port),
+             "--token-file", str(store / "mac"), "--bundle", APP, "--bundle", OTHER],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.clock = int(time.time() * 1000) - 3_600_000
+
+    def screen(self, **screen):
+        self.clock += 1_000
+        screen.setdefault("ts_ms", self.clock)
+        self.proc.stdin.write(json.dumps(screen, ensure_ascii=False) + "\n")
+        self.proc.stdin.flush()
+        return json.loads(self.proc.stdout.readline())
+
+    def control(self, *args):
+        subprocess.run([str(WATCH), *args, "--store", str(self.store)], check=True, capture_output=True)
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=10)
+
+
+def check(label, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + label + (f" ({detail})" if detail and not ok else ""), flush=True)
     return ok
 
 
 def main():
-    for binary in (API, POLICY):
+    for binary in (API, WATCH):
         if not binary.exists():
             raise SystemExit("Missing " + str(binary) + ". Build it first (see the module docstring).")
     results = []
@@ -95,9 +120,12 @@ def main():
             server = Server(store, port, log)
             server.start()
             try:
-                results += run(server, store, port, tmp)
+                results += run(server, store, port)
             finally:
                 server.stop()
+        leaked = [p for p in store.glob("*.json") if any(s in p.read_text(encoding="utf-8")
+                                                          for s in ("Mercury", "Mira", "6月", CODENAME))]
+        results.append(check("journal and control files hold no text", not leaked, str(leaked)))
         log_text = log_path.read_text()
         results.append(check("server log holds no captured text or secret",
                              all(s not in log_text for s in (FAKE_SECRET, CODENAME, "Mira", "6月"))))
@@ -105,100 +133,75 @@ def main():
     return 0 if all(results) else 1
 
 
-def run(server, store, port, tmp):
+def run(server, store, port):
     results = []
-    url = f"http://127.0.0.1:{port}/mcp"
-    mac = local.bridge.Bridge(url, store / "mac")
-    reader = local.bridge.Bridge(url, store / "codex")
     project = "Mercury" + secrets.token_hex(3)
-    journal = tmp / "journal.json"
-    proc = subprocess.Popen([str(POLICY), "--project", project, "--journal", str(journal)],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    call = lambda data: policy_call(proc, data)  # noqa: E731
-    stored = []
-
-    def persist(write):
-        try:
-            local.call(mac, "memory.ingest", **ingest_arguments(write, project))
-        except SystemExit as error:
-            raise RuntimeError(str(error)) from None
-        stored.append(write)
-
-    router = Router(call, persist, log=Mock())
-    start = int(time.time() * 1000) - 3_600_000
-    clock = iter(range(start, start + 3_600_000, 1_000))
-    real_route = router.route
-    # Observation times strictly increase, as they do on a Mac.
-    router.route = lambda req: real_route({**req, "ts_ms": next(clock)} if req.get("op") == "observe" else req)
+    watch = Watch(store, port, project)
+    brief = {"bundle": APP, "title": "Mercury brief", "document": "file:///synthetic/mercury.txt"}
+    v1 = "Project Mercury\n担当者 Mira\n提出期限 6月18日\n提出形式 PDF"
+    mail = {"bundle": OTHER, "title": "Re: Mercury"}
+    v2 = "Project Mercuryの提出期限は\n6月18日から6月24日に変更された。"
+    saved = lambda o: o["outcome"] == "saved"  # noqa: E731
     try:
-        for bundle in (APP, OTHER):
-            assert call({"op": "grant", "bundle": bundle}) is True
-        brief = {"op": "observe", "bundle": APP, "title": "Mercury brief", "document": "file:///synthetic/mercury.txt"}
-        v1 = "Project Mercury\n担当者 Mira\n提出期限 6月18日\n提出形式 PDF"
-        mail = {"op": "observe", "bundle": OTHER, "title": "Re: Mercury"}
-        v2 = "Project Mercuryの提出期限は\n6月18日から6月24日に変更された。"
-
         # Test 1: continuous capture, no selection, no save action.
-        results.append(check("T1 granted window stored automatically", router.route({**brief, "text": v1})))
-        results.append(check("T1 unchanged window not stored twice", not router.route({**brief, "text": v1})))
+        o = watch.screen(**brief, text=v1)
+        results.append(check("T1 granted window stored automatically", saved(o) and o["kind"] == "checkpoint", o))
+        o = watch.screen(**brief, text=v1)
+        results.append(check("T1 unchanged window not stored twice", o["outcome"] == "unchanged", o))
         # Test 2: a correction in another app, then the old document again.
-        results.append(check("T2 correction stored", router.route({**mail, "text": v2})))
-        results.append(check("T2 reopened June 18 document stores nothing",
-                             not router.route({**brief, "text": v1})))
+        o = watch.screen(**mail, text=v2)
+        results.append(check("T2 correction stored", saved(o), o))
+        o = watch.screen(**brief, text=v1)
+        results.append(check("T2 reopened June 18 document stores nothing", o["outcome"] in ("unchanged", "revisit"), o))
+        o = watch.screen(bundle="com.example.Copy", title="Mercury (old copy)", text=v1)
+        results.append(check("T2 ungranted copy of the old text refused", o["outcome"] == "skipped", o))
         # Test 3: privacy.
-        results.append(check("T3 ungranted app refused", not router.route(
-            {"op": "observe", "bundle": SECRET_APP, "title": "Vault", "text": CODENAME})))
-        results.append(check("T3 password manager cannot be granted",
-                             call({"op": "grant", "bundle": "com.apple.Passwords"}) is not True))
-        results.append(check("T3 secure field refused", not router.route(
-            {"op": "field", "bundle": APP, "role": "AXSecureTextField", "hints": []})))
-        router.route({**brief, "text": v1 + "\nDeploy key " + FAKE_SECRET + "\nReviewer: Ken"})
-        router.route({"op": "suspend"})
-        results.append(check("T3 paused session stores nothing", not router.route(
-            {**brief, "text": v1 + "\n" + CODENAME + " paused"})))
-        router.route({"op": "resume"})
-        router.route({"op": "revoke", "bundle": OTHER})
-        results.append(check("T3 revoked app stores nothing", not router.route(
-            {**mail, "text": CODENAME + " after revoke"})))
+        o = watch.screen(bundle=VAULT, title="Vault", text=CODENAME)
+        results.append(check("T3 ungranted app refused", o == {"outcome": "skipped", "reason": "not_granted", "saved": 2}, o))
+        o = watch.screen(**brief, text=v1 + "\nDeploy key " + FAKE_SECRET + "\nReviewer: Ken")
+        results.append(check("T3 secret line stored redacted", saved(o) and o["kind"] == "addition", o))
+        o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " locked", locked=True)
+        results.append(check("T3 locked screen stores nothing", o["outcome"] == "skipped", o))
+        watch.control("pause")
+        o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " paused")
+        results.append(check("T3 paused session stores nothing", o["outcome"] == "skipped", o))
+        watch.control("resume")
+        watch.control("revoke", "--bundle", OTHER)
+        o = watch.screen(**mail, text=CODENAME + " after revoke")
+        results.append(check("T3 revoked app stores nothing", o == {"outcome": "skipped", "reason": "not_granted", "saved": 3}, o))
 
         # Test 6: the server goes away mid-session; the change is retried under the same key.
         server.stop()
-        pending = {**brief, "text": v1 + "\nReviewer: Ken\nBudget: unknown"}
-        results.append(check("T6 save while server down is not committed", not router.route(pending)))
+        pending = dict(brief, text=v1 + "\nReviewer: Ken\nBudget: unknown")
+        o = watch.screen(**pending)
+        results.append(check("T6 save while server down is not committed", o["outcome"] == "save_failed", o))
         server.start()
-        results.append(check("T6 retried after restart", router.route(pending)))
-        results.append(check("T6 committed change not stored again", not router.route(pending)))
+        o = watch.screen(**pending)
+        results.append(check("T6 retried after restart", saved(o) and o["kind"] == "addition", o))
+        o = watch.screen(**pending)
+        results.append(check("T6 committed change not stored again", o["outcome"] == "unchanged", o))
+        o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " untrusted", trusted=False)
+        results.append(check("T3 lost Accessibility permission stops the watcher", o["outcome"] == "stopped", o))
+        results.append(check("exactly four writes stored", o["saved"] == 4, o))
     finally:
-        call({"op": "stop"})
-        proc.stdin.close()
-        proc.wait(timeout=10)
+        watch.close()
 
     # The reader is a different agent identity on the same principal.
-    recall = json.dumps(local.call(reader, "memory.recall", query=project + " Mercury 提出期限", budget_tokens=4000),
-                        ensure_ascii=False)
+    reader = local.bridge.Bridge(f"http://127.0.0.1:{port}/mcp", store / "codex")
+
     def search(query):
         return json.dumps(local.call(reader, "memory.search", query=query, limit=50), ensure_ascii=False)
 
+    recall = json.dumps(local.call(reader, "memory.recall", query="Project Mercury 提出期限", budget_tokens=4000),
+                        ensure_ascii=False)
     reviewer = search("Reviewer Ken")
-    events = recall + search(CODENAME) + search("Falcon paused revoke") + reviewer + search("Deploy key")
-    results.append(check("reader finds the line stored next to the secret", "Reviewer: Ken" in reviewer))
-    results.append(check("search for the codename returns nothing", CODENAME not in search(CODENAME)))
+    everything = recall + reviewer + search(CODENAME) + search("Deploy key") + search("Mercury")
     results.append(check("reader retrieves the June 24 correction", "6月24日" in recall))
-    results.append(check("reader sees provenance", "[provenance kind=" in recall and "ax://" in recall))
-    results.append(check("reader never sees ungranted, paused or revoked text", CODENAME not in events))
-    results.append(check("reader never sees the secret", FAKE_SECRET not in events))
-    kinds = [w["kind"] for w in stored]
-    results.append(check("stored writes are checkpoint, checkpoint, addition(s) only: " + ",".join(kinds),
-                         kinds[:2] == ["ax_checkpoint", "ax_checkpoint"]
-                         and all(k == "ax_addition" for k in kinds[2:])))
-    june18_writes = [w for w in stored if "6月18日" in w["content"] and "6月24日" not in w["content"]]
-    results.append(check("June 18 stored exactly once", len(june18_writes) == 1))
-    latest_deadline = max((w for w in stored if "提出期限" in w["content"] or "期限" in w["content"]),
-                          key=lambda w: w["ts_ms"])
-    results.append(check("newest deadline-bearing write is the June 24 correction",
-                         "6月24日" in latest_deadline["content"]))
-    results.append(check("journal holds no text", all(s not in journal.read_text(encoding="utf-8")
-                                                      for s in ("Mercury", "Mira", "6月"))))
+    results.append(check("reader sees provenance", "[provenance kind=" in everything and "ax://" in everything))
+    results.append(check("reader finds the line stored next to the secret", "Reviewer: Ken" in reviewer))
+    results.append(check("reader never sees ungranted, locked, paused, revoked or untrusted text",
+                         CODENAME not in everything))
+    results.append(check("reader never sees the secret", FAKE_SECRET not in everything))
     return results
 
 

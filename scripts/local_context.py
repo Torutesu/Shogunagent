@@ -53,6 +53,17 @@ def serve(port):
     os.execve(binary, [str(binary), "--multi", str(STORE / "principals"), "--key-provider", "env"], env)
 
 
+def watcher_binary(build=True):
+    """The Rust context watcher (crates/shogun-core/src/bin/context_watch.rs)."""
+    if build:
+        subprocess.run(["cargo", "build", "--locked", "--profile", "fast", "-p", "shogun-core",
+                        "--features", "desktop", "--bin", "shogun-context-watch"], cwd=ROOT, check=True)
+    binary = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "fast/shogun-context-watch"
+    if not binary.exists():
+        raise SystemExit("Build the watcher first: python3 scripts/local_context.py watch ...")
+    return binary
+
+
 def call(conn, name, **args):
     reply = conn.request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                           "params": {"name": name, "arguments": args}})
@@ -96,7 +107,8 @@ def codex_override(config, read_only=False):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["start", "check", "verify", "config", "connect", "capture", "watch"])
+    parser.add_argument("action", choices=["start", "check", "verify", "config", "connect", "capture", "watch",
+                                           "pause", "resume", "stop", "revoke", "status"])
     parser.add_argument("--port", type=int, default=7478)
     parser.add_argument("--client", choices=CLIENTS[:2])
     parser.add_argument("--bundle", action="append")
@@ -134,19 +146,22 @@ def main():
     elif args.action == "verify":
         verify(clients["claude-code"], clients["codex"])
     elif args.action == "watch":
-        from context_watch import ingest_arguments, watch
-        conn = clients["mac"]
-        conn.timeout = 3
-        call(conn, "profile.whoami")
-
-        def persist(write):
-            # Raises on any failure, so the watcher keeps the baseline and retries.
-            try:
-                call(conn, "memory.ingest", **ingest_arguments(write, args.project))
-            except SystemExit as error:  # call() exits on refusals; the watcher must keep running
-                raise RuntimeError(str(error)) from None
-
-        watch(args.bundle, args.project, persist, STORE)
+        call(clients["mac"], "profile.whoami")
+        if not args.bundle or not args.project:
+            parser.error("Specify --project and at least one --bundle.")
+        binary = watcher_binary()
+        command = [str(binary), "run", "--store", str(STORE), "--project", args.project,
+                   "--port", str(args.port), "--token-file", str(STORE / "mac")]
+        for bundle in args.bundle:
+            command += ["--bundle", bundle]
+        os.execv(binary, command)
+    elif args.action in ("pause", "resume", "stop", "status"):
+        os.execv(watcher_binary(build=False), [str(watcher_binary(build=False)), args.action, "--store", str(STORE)])
+    elif args.action == "revoke":
+        if not args.bundle or len(args.bundle) != 1:
+            parser.error("Specify exactly one --bundle to revoke.")
+        binary = watcher_binary(build=False)
+        os.execv(binary, [str(binary), "revoke", "--store", str(STORE), "--bundle", args.bundle[0]])
     else:
         if not args.bundle or len(args.bundle) != 1:
             parser.error("Specify exactly one --bundle for selection capture.")

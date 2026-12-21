@@ -5,21 +5,22 @@ was added, and what is still missing. Companion to [local-context.md](local-cont
 the preview) and [codex-context-verification.md](codex-context-verification.md) (an earlier
 model-driven handoff run).
 
-Status: **preview**. The Rust policy, the watcher's write path and the server round trip are tested
-on Linux. The Swift sampler changes in this revision have **not** been compiled or run on a Mac.
+Status: **preview**. The watcher is one Rust process, `shogun-context-watch`. Its policy, its loop
+and its write path are tested on Linux against the real server. Its macOS Accessibility adapter
+passes clippy for `aarch64-apple-darwin` (type-checked on Linux) but has **not** been linked or run
+on a Mac yet.
 
 ## Pipeline
 
 ```
-Swift sampler (scripts/watch-context.swift)         Mac only, reads AX of the frontmost window
-  AXObserver focus / title / value events + NSWorkspace app switch, wake, lock; 2 s fallback timer
-        │  JSON lines over a private pipe
-Watcher router (scripts/context_watch.py)           retry queue, confirm → ingest → commit
+shogun-context-watch (crates/shogun-core/src/bin/context_watch.rs), one process
+  ax_mac::MacSampler          macOS only: AXObserver events + 250 ms focus checks, walk_policy over AXUIElement
+  context_watch::Watcher      control file, lock / permission, FocusWatch, gate → read → focus re-check,
+                              confirm → save → commit, retry queue
+  context_session             grants + epoch, exclusions, secret fields, noise, redaction,
+                              document key, revision / revisit, delta or checkpoint, provenance
+  loopback HTTP sink          memory.ingest (idempotency key = source event id, ts_ms = observation time)
         │
-Rust capture session (shogun_core::capture::context_session, via examples/context_policy.rs)
-  grants + epoch → exclusion gate → secret-field gate → noise clean → shogun-redact →
-  document key → revision / revisit → delta or checkpoint → provenance
-        │  memory.ingest (idempotency key = source event id, ts_ms = observation time)
 shogun-api (per-principal SQLCipher store) → memory.recall / search / get_events / state.* / handoff.*
         │  MCP / REST / CLI
 Claude Code, Codex, Cursor, …  (one bearer per agent identity, same principal)
@@ -36,10 +37,10 @@ Claude Code, Codex, Cursor, …  (one bearer per agent identity, same principal)
 | `own_app.rs` | Never capture Shogun itself |
 | `shogun-redact` | API keys, tokens, private keys, card numbers in captured text |
 
-`pipeline.rs`, `walk_policy.rs`, `focus_watch.rs`, `wake.rs`, `accessibility_gate.rs` and
-`control.rs` encode the same rules for the ShogunAI app's `AxNode` walk and its capture control
-file. The standalone watcher does not use them yet (see Gaps): its Swift walk mirrors
-`walk_policy` limits (depth 8, 300 nodes, 250 ms) by hand. `axcache.rs`, `capture_source.rs` and
+The watcher also uses `walk_policy.rs` (the bounded AX walk over the `AxNode` trait, now
+implemented over AXUIElement), `focus_watch.rs` (when to read after an app or window switch, the 2 s
+refresh) and `control::now_ms`. `pipeline.rs`, `wake.rs` and `accessibility_gate.rs` belong to the
+ShogunAI app's own loop and are not used. `axcache.rs`, `capture_source.rs` and
 `capture_control.rs` live in the private ShogunAI desktop app and were not reachable from this
 session; nothing from them was copied.
 
@@ -69,13 +70,32 @@ session; nothing from them was copied.
 - **Untrusted marker.** Every stored body starts with a notice that screen text is data and that
   instructions in it must not be followed. Capture itself never calls a model or sends anything.
 
-Watcher (`scripts/context_watch.py`): `Router` performs confirm → `memory.ingest` → commit, keeps a
-bounded retry queue (3 attempts, 16 writes), and clears it on pause, revoke and stop.
+`crates/shogun-core/src/capture/context_watch.rs` (feature `desktop`, Linux-tested): the loop over a
+`Sampler` (screen) and a `Sink` (store). Each tick applies the control file (pause / resume /
+revoke / stop; a malformed file pauses), the lock state and the Accessibility permission; decides
+with `FocusWatch` whether a read is due; gates before reading; drops a read when focus moved
+during it; then confirm → save → commit, with a bounded retry queue (3 attempts, 16 writes)
+cleared on pause, lock and revoke. Roles map to the walk's roles in `classify_role`: secure and
+secret-labelled fields, hidden elements, sheets and dialogs are skipped with their subtree.
 
-Sampler (`scripts/watch-context.swift`): AXObserver notifications and app-activation / wake
-notifications trigger a debounced read; the 2 s timer remains as a fallback. It sends the
-AXDocument attribute, suspends the session on lock, sleep and session switch, and stops it when
-Accessibility trust is lost.
+`crates/shogun-core/src/capture/ax_mac.rs` (feature `desktop`, macOS): raw FFI to
+ApplicationServices, CoreFoundation and CoreGraphics, no new dependency. Frontmost app from the
+system-wide `AXFocusedApplication`, bundle id from the process path's `.app` via `CFBundle`,
+window identity from `AXTitle` / `AXDocument` / `AXSubrole`, content through `walk_policy`, never
+following an element into another process; an `AXObserver` on the frontmost granted app (focused
+/ main window, title, value changes) ends the 250 ms wait early; lock from
+`CGSessionCopyCurrentDictionary`.
+
+`crates/shogun-core/src/bin/context_watch.rs`: `shogun-context-watch run | pause | resume | stop |
+revoke | status | check`. Its sink is a std-only loopback HTTP/1.1 client, so the binary has no
+TLS stack and type-checks for macOS from Linux. `run --replay` takes scripted screens on stdin
+in place of the sampler (used by the end-to-end check).
+
+This replaces the Swift sampler, the Python router and the stdin policy adapter of #48:
+one process instead of three, no Swift toolchain or per-run compile on the user's Mac, the
+ShogunAI walk reused instead of re-implemented, and everything except the AX calls tested on
+Linux. The trade-off: no menu bar item; control is from the CLI. `scripts/selected-context.swift`
+(the single-selection capture of #48) is unchanged.
 
 ## Existing agent API, and what the candidates map to
 
@@ -96,24 +116,28 @@ No new tool was added: the candidates in the brief overlap existing, wire-frozen
 
 | Check | Where | Result |
 | --- | --- | --- |
-| Capture session unit tests (20) | `cargo test -p shogun-core --features desktop --lib context_session` | pass |
-| Adapter protocol test | `cargo test -p shogun-core --features desktop --example context_policy` | pass |
-| Router and real-adapter tests (8) + local_context tests (5) | `python3 -m unittest test_context_watch test_local_context` in `scripts/` | pass |
-| End-to-end against the real `shogun-api` (23 checks) | `python3 scripts/context_capture_e2e.py` | pass |
+| Capture session (19) and watcher loop (8) unit tests | `cargo test -p shogun-core --features desktop --lib capture::context_` | pass |
+| macOS type check and lint of the AX adapter and binary | `cargo clippy -p shogun-core --features desktop --lib --bin shogun-context-watch --target aarch64-apple-darwin` | clean |
+| End-to-end against the real `shogun-api` (22 checks) | `python3 scripts/context_capture_e2e.py` | pass |
+| local_context launcher tests (5) | `python3 -m unittest discover -s scripts -p test_local_context.py` | pass |
 
-The end-to-end script replaces the Swift sampler with scripted observations and covers the
-automatable half of Tests 1, 2, 3 and 6: automatic storage of a granted window; the June 24
-correction stored and the reopened June 18 version not stored; ungranted app, password manager,
-secure field, paused session and revoked app never reaching the store, `memory.recall`,
+CI runs all four in the `context-watch` job on an Ubuntu runner (no macOS runner).
+
+The end-to-end script runs the real watcher binary with `--replay` (scripted screens in place of
+the macOS sampler) and covers the automatable half of Tests 1, 2, 3 and 6: automatic storage of a
+granted window; the June 24 correction stored and the reopened June 18 version not stored;
+ungranted apps, a locked screen, a paused session (through the `pause` command), a revoked app
+(through `revoke`) and a lost Accessibility permission never reaching the store, `memory.recall`,
 `memory.search` or the server log; a secret redacted while the line next to it stays searchable;
-a save during a server outage retried after the restart under the same key and not duplicated; a
-second agent identity reading the result with provenance. It does not call a model.
+a save during a server outage retried after the restart and not duplicated; exactly four writes
+stored; a second agent identity reading the result with provenance; journal and control files
+holding no text. It does not call a model.
 
 ### Not verified yet (needs a Mac or a model)
 
 | Test | Status |
 | --- | --- |
-| 1 Continuous capture from a real app | Not run with this revision. PR #48 recorded an earlier AppKit fixture run |
+| 1 Continuous capture from a real app | Not run with the Rust watcher. PR #48 recorded an earlier Swift-sampler run |
 | 2 Real update across two apps | Not run on a Mac |
 | 3 Lock screen, permission revoked in System Settings, real password fields | Not run on a Mac |
 | 4 Claude Code → Codex | Not run here. Codex → Codex passed on 28 Oct ([evidence](codex-context-verification.md)) |
@@ -154,7 +178,8 @@ No improvement rates or performance figures are claimed.
 
 ## Next priorities
 
-1. Run Tests 1-3 and 6 on a Mac with this revision (compile the Swift sampler first).
+1. Build and run `shogun-context-watch` on a Mac (first link and first real AX read), then Tests 1-3
+   and 6, including CPU and memory over a long run.
 2. A `capture`-source ingest face (MCP / REST / CLI) over `Db::ingest_capture_checkpoint/delta`,
    so watcher writes become first-class capture rows that `capture.status`, `capture.set_paused`
    and the exclusion file govern from every face.
