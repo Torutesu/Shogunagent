@@ -203,7 +203,7 @@ shogun-memory = { path = "../shogun-memory" }
 extract-eval = { path = "../extract-eval" }
 # The MCP start-up test signs the licence API's trial token (issue #1031) with a test key the
 # debug binary is told to trust; the trial no longer runs on the local stamp alone.
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true
