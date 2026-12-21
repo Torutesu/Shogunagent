@@ -77,6 +77,8 @@ pub enum Skip {
     UnverifiableBrowser,
     /// Nothing usable remained after cleaning and redaction.
     Empty,
+    /// The write is no longer pending: a newer write replaced it, or a revoke or stop dropped it.
+    Stale,
 }
 
 /// What one observation means for the store.
@@ -592,7 +594,9 @@ impl ContextSession {
             document_key: key,
             full_text: text,
         };
-        self.pending.retain(|p| p.provenance.source_event_id != write.provenance.source_event_id);
+        // Every uncommitted write for this document was computed from the same baseline, so the
+        // new one covers them; sending an older one later could move the baseline backwards.
+        self.pending.retain(|p| p.document_key != write.document_key);
         while self.pending.len() >= MAX_PENDING {
             self.pending.pop_front();
         }
@@ -607,9 +611,12 @@ impl ContextSession {
     /// The pre-save check: the write is still pending, was prepared under the current epoch, and
     /// its app is still granted while capture runs. Call it right before sending the write.
     pub fn confirm(&self, id: &str) -> Result<(), Skip> {
-        let write = self.find_pending(id).ok_or(Skip::Suspended)?;
-        if self.suspended || write.epoch != self.epoch {
+        if self.suspended {
             return Err(Skip::Suspended);
+        }
+        let write = self.find_pending(id).ok_or(Skip::Stale)?;
+        if write.epoch != self.epoch {
+            return Err(Skip::Stale);
         }
         if !self.grants.contains_key(&write.provenance.application) {
             return Err(Skip::NotGranted);
@@ -759,6 +766,19 @@ mod tests {
         assert_eq!(s.pending_count(), 1);
         assert!(s.commit(third.idempotency_key(), 2_000));
         assert_eq!(s.observe(&obs(APP, "Mercury brief", MERCURY)), Decision::Unchanged);
+    }
+
+    #[test]
+    fn newer_write_supersedes_an_unsaved_older_one() {
+        let mut s = session();
+        let first = write(s.observe(&obs(APP, "Mercury brief", MERCURY)));
+        // The save failed and the document changed before the retry.
+        let second = write(s.observe(&obs(APP, "Mercury brief", MERCURY_NEW)));
+        assert_eq!(s.confirm(first.idempotency_key()), Err(Skip::Stale));
+        assert!(!s.commit(first.idempotency_key(), 1));
+        assert_eq!(second.kind, WriteKind::Checkpoint);
+        assert!(s.commit(second.idempotency_key(), 2));
+        assert_eq!(s.pending_count(), 0);
     }
 
     #[test]

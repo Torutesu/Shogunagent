@@ -96,7 +96,7 @@ No new tool was added: the candidates in the brief overlap existing, wire-frozen
 
 | Check | Where | Result |
 | --- | --- | --- |
-| Capture session unit tests (19) | `cargo test -p shogun-core --features desktop --lib context_session` | pass |
+| Capture session unit tests (20) | `cargo test -p shogun-core --features desktop --lib context_session` | pass |
 | Adapter protocol test | `cargo test -p shogun-core --features desktop --example context_policy` | pass |
 | Router and real-adapter tests (8) + local_context tests (5) | `python3 -m unittest test_context_watch test_local_context` in `scripts/` | pass |
 | End-to-end against the real `shogun-api` (23 checks) | `python3 scripts/context_capture_e2e.py` | pass |
