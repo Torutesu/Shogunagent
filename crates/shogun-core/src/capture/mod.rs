@@ -12,6 +12,9 @@
 //! - [`own_app`] — is this frontmost process SHOGUN itself? Capture / Idle / meeting must agree.
 //! - [`focus_watch`] — when to walk after an app switch (≤300ms SLO, no blocking empty-tree retry).
 //! - [`wake`] — let a focus-change notification cut the capture poller's sleep short (#355).
+//! - [`context_session`] — the standalone watcher's consented, document-scoped capture session:
+//!   per-app grants with an epoch that pause / revoke / lock bump, commit-after-persist baselines,
+//!   a body-free revision journal for restart and revisit detection, and per-write provenance.
 //! - [`accessibility_gate`] — the Accessibility degraded mode: when setup may finish without the
 //!   permission, and when the degraded mode ends (FR-CAP-08 / FR-OB-04, #778).
 //!
@@ -23,6 +26,8 @@
 
 #[cfg(feature = "desktop")]
 pub mod accessibility_gate;
+#[cfg(feature = "desktop")]
+pub mod context_session;
 pub mod dedup;
 pub mod control;
 pub mod exclusion;
