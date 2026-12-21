@@ -96,10 +96,10 @@ def codex_override(config, read_only=False):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["start", "check", "verify", "config", "connect", "capture"])
+    parser.add_argument("action", choices=["start", "check", "verify", "config", "connect", "capture", "watch"])
     parser.add_argument("--port", type=int, default=7478)
     parser.add_argument("--client", choices=CLIENTS[:2])
-    parser.add_argument("--bundle")
+    parser.add_argument("--bundle", action="append")
     parser.add_argument("--project")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
@@ -133,8 +133,16 @@ def main():
                 raise SystemExit(1)
     elif args.action == "verify":
         verify(clients["claude-code"], clients["codex"])
+    elif args.action == "watch":
+        from context_watch import watch
+        conn = clients["mac"]
+        conn.timeout = 3
+        call(conn, "profile.whoami")
+        watch(args.bundle, args.project, lambda text: save(conn, "mac", args.project, text))
     else:
-        capture(clients["mac"], args.bundle, args.project)
+        if not args.bundle or len(args.bundle) != 1:
+            parser.error("Specify exactly one --bundle for selection capture.")
+        capture(clients["mac"], args.bundle[0], args.project)
 
 
 def capture(conn, bundle, project):
@@ -161,5 +169,7 @@ def capture(conn, bundle, project):
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit(130)
     except (OSError, ValueError, subprocess.CalledProcessError):
         sys.exit("Check prerequisites, private files, port availability and application permissions.")

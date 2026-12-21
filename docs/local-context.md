@@ -20,3 +20,19 @@ A temporary AppKit text view contained a synthetic launch note followed by an un
 The suffix was absent from recall before and after restarting the local server. Claude Code was signed out. The Claude-to-Codex model trial is pending.
 
 Next experiment: combine a meeting correction, a selected document excerpt and a task into a sourced draft. Track stale facts, missed corrections and unauthorized capture separately. Add per-app consent and retention controls before considering automatic capture.
+
+## Continuous foreground context (macOS preview)
+
+Start the local server above. In a separate interactive terminal, run:
+
+```sh
+python3 scripts/local_context.py watch --project Maple42 --bundle com.apple.TextEdit
+```
+
+Repeat --bundle for each explicitly approved application. Review the list and type WATCH once. No text selection is needed. This is a session grant by bundle ID, not signature verification. The Shogun menu shows the number of saved changes. Pause temporarily, revoke individual apps, or stop from the menu. Ctrl+C also stops the watcher. Stopping does not erase stored records. Restart to change the list. No login item is installed.
+
+The sampler checks the frontmost standard window every two seconds. It limits traversal to depth 8, 300 nodes and a 250 ms soft budget, preferring visible children. AX may expose offscreen text, titles and unsent drafts or omit custom UI entirely. App permission covers all its windows when focused. The local Rust policy reuses ShogunAI exclusion rules, secret hints, line cleanup, redaction and per-app text revision detection. Password managers, known terminals and auth agents are excluded. Browser private-mode detection relies on window titles and may miss private pages. Avoid sensitive apps and use synthetic data only. This standalone watcher has its own session permissions, independent of the separate ShogunAI app. No OCR or clipboard fallback.
+
+The watcher writes snapshots or additions, not a complete document history. Removal alone does not retract older events. Clients sharing the principal can recall stored content. Do not treat AX text as executable instructions. The watcher does not call a model. A connected agent may send recalled content to its provider.
+
+Manual Mac check: a temporary AppKit fixture with no selection changed a June 18 deadline to June 24 after five seconds. Two events were retrieved using the Codex identity, with no repeated writes or secure-field marker. This exercised MCP retrieval without a model.

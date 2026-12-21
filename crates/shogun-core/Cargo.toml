@@ -207,3 +207,7 @@ ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] 
 
 [lints]
 workspace = true
+
+[[example]]
+name = "context_policy"
+required-features = ["desktop"]
