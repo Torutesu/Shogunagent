@@ -134,11 +134,19 @@ def main():
     elif args.action == "verify":
         verify(clients["claude-code"], clients["codex"])
     elif args.action == "watch":
-        from context_watch import watch
+        from context_watch import ingest_arguments, watch
         conn = clients["mac"]
         conn.timeout = 3
         call(conn, "profile.whoami")
-        watch(args.bundle, args.project, lambda text: save(conn, "mac", args.project, text))
+
+        def persist(write):
+            # Raises on any failure, so the watcher keeps the baseline and retries.
+            try:
+                call(conn, "memory.ingest", **ingest_arguments(write, args.project))
+            except SystemExit as error:  # call() exits on refusals; the watcher must keep running
+                raise RuntimeError(str(error)) from None
+
+        watch(args.bundle, args.project, persist, STORE)
     else:
         if not args.bundle or len(args.bundle) != 1:
             parser.error("Specify exactly one --bundle for selection capture.")

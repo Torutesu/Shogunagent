@@ -85,25 +85,84 @@ final class Watcher: NSObject {
         _ = add("Stop capture", #selector(stop))
         item.menu = menu
     }
-    @objc func toggle() { paused.toggle(); refresh() }
+    @objc func toggle() {
+        paused.toggle()
+        // Pausing suspends the Rust session at once, so a read already prepared is never saved.
+        _ = request(["op": paused ? "suspend" : "resume"])
+        refresh()
+    }
     @objc func revoke(_ sender: NSMenuItem) {
         guard let bundle = sender.representedObject as? String else { return }
         allowed.remove(bundle)
-        _ = request(["op":"forget","bundle":bundle])
+        _ = request(["op":"revoke","bundle":bundle])
         if allowed.isEmpty { stop() }
         refresh()
     }
-    @objc func stop() { NSApp.terminate(nil) }
+    @objc func stop() {
+        _ = request(["op":"stop"])
+        NSApp.terminate(nil)
+    }
+    var locked = false
+    var observer: AXObserver?
+    var observedPid: pid_t = 0
+    var lastRead = 0.0
+    /// Event-driven reads: an app switch, a focused-window change or a value change in the
+    /// observed app schedules a read; the 2 s timer only fills gaps.
+    func observe(_ pid: pid_t) {
+        guard pid != observedPid else { return }
+        if let old = observer {
+            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(old), .defaultMode)
+        }
+        observer = nil
+        observedPid = pid
+        var created: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            let watcher = Unmanaged<Watcher>.fromOpaque(refcon).takeUnretainedValue()
+            watcher.schedule()
+        }
+        guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
+        let target = AXUIElementCreateApplication(pid)
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        for name in [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
+                     kAXTitleChangedNotification, kAXValueChangedNotification] {
+            _ = AXObserverAddNotification(created, target, name as CFString, me)
+        }
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(created), .defaultMode)
+        observer = created
+    }
+    var scheduled = false
+    func schedule() {
+        guard !scheduled else { return }
+        scheduled = true
+        // Debounce bursts of value changes (typing) into one read.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.scheduled = false
+            self?.tick()
+        }
+    }
+    @objc func appChanged(_ note: Notification) { schedule() }
     @objc func tick() {
         guard getppid() == parent, parent > 1 else { exit(1) }
         guard !paused, item.isVisible else { return }
-        guard AXIsProcessTrusted() else { exit(2) }
-        guard let session = CGSessionCopyCurrentDictionary() as? [String:Any],
-              session["CGSSessionScreenIsLocked"] as? Bool != true,
-              session["kCGSSessionOnConsoleKey"] as? Bool == true,
-              let app = NSWorkspace.shared.frontmostApplication,
+        guard AXIsProcessTrusted() else {
+            _ = request(["op":"stop"])
+            exit(2)
+        }
+        let session = CGSessionCopyCurrentDictionary() as? [String:Any]
+        let isLocked = session?["CGSSessionScreenIsLocked"] as? Bool == true
+            || session?["kCGSSessionOnConsoleKey"] as? Bool != true
+        if isLocked != locked {
+            locked = isLocked
+            _ = request(["op": isLocked ? "suspend" : "resume"])
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !isLocked, now - lastRead >= 0.4 else { return }
+        lastRead = now
+        guard let app = NSWorkspace.shared.frontmostApplication,
               let bundle = app.bundleIdentifier, allowed.contains(bundle) else { return }
         let pid = app.processIdentifier
+        observe(pid)
         let target = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(target, 0.1)
         guard let window = element(target, "AXFocusedWindow"),
@@ -114,7 +173,10 @@ final class Watcher: NSObject {
         guard !text.isEmpty, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               let current = element(target, "AXFocusedWindow"), CFEqual(window, current),
               (attribute(current, "AXTitle") as? String ?? "") == title else { return }
-        if request(["op":"snapshot","bundle":bundle,"text":text]) as? Bool == true {
+        let document = attribute(current, "AXDocument") as? String ?? ""
+        let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+        if request(["op":"observe","bundle":bundle,"title":title,"document":document,
+                    "text":text,"ts_ms":stamp]) as? Bool == true {
             count += 1
             item.button?.title = "● Shogun \(count)"
         }
@@ -125,6 +187,17 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let watcher = Watcher()
 watcher.refresh()
+let center = NSWorkspace.shared.notificationCenter
+for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didWakeNotification,
+             NSWorkspace.sessionDidBecomeActiveNotification] {
+    center.addObserver(watcher, selector: #selector(Watcher.appChanged(_:)), name: name, object: nil)
+}
+for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+    center.addObserver(forName: name, object: nil, queue: .main) { _ in
+        watcher.locked = true
+        _ = request(["op":"suspend"])
+    }
+}
 Timer.scheduledTimer(timeInterval: 2, target: watcher, selector: #selector(Watcher.tick),
                      userInfo: nil, repeats: true)
 app.run()
