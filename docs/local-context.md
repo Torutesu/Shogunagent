@@ -23,6 +23,8 @@ Next experiment: combine a meeting correction, a selected document excerpt and a
 
 ## Continuous foreground context (macOS preview)
 
+Quickest check on a Mac: `python3 scripts/mac_context_check.py` builds both binaries, runs the server and the watcher in a temporary store, drives one new TextEdit document with synthetic text (June 18, then June 24, then paused and revoked text), reads the result back as a second agent, prints CPU and memory, and deletes the store. It needs the Accessibility permission for the terminal and asks once to control TextEdit. Screen lock and removing the permission stay manual.
+
 Start the local server above. In a separate interactive terminal, run:
 
 ```sh
