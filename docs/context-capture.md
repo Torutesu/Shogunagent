@@ -1,0 +1,188 @@
+# Context capture: status, design and verification
+
+How ShogunAgent captures a person's work context from the Mac, what is reused from ShogunAI, what
+was added, and what is still missing. Companion to [local-context.md](local-context.md) (how to run
+the preview) and [codex-context-verification.md](codex-context-verification.md) (an earlier
+model-driven handoff run).
+
+Status: **preview**. The watcher is one Rust process, `shogun-context-watch`. Its policy, its loop
+and its write path are tested on Linux against the real server. Its macOS Accessibility adapter
+passes clippy for `aarch64-apple-darwin` (type-checked on Linux) but has **not** been linked or run
+on a Mac yet.
+
+## Pipeline
+
+```
+shogun-context-watch (crates/shogun-core/src/bin/context_watch.rs), one process
+  ax_mac::MacSampler          macOS only: AXObserver events + 250 ms focus checks, walk_policy over AXUIElement
+  context_watch::Watcher      control file, lock / permission, FocusWatch, gate → read → focus re-check,
+                              confirm → save → commit, retry queue
+  context_session             grants + epoch, exclusions, secret fields, noise, redaction,
+                              document key, revision / revisit, delta or checkpoint, provenance
+  loopback HTTP sink          memory.ingest (idempotency key = source event id, ts_ms = observation time)
+        │
+shogun-api (per-principal SQLCipher store) → memory.recall / search / get_events / state.* / handoff.*
+        │  MCP / REST / CLI
+Claude Code, Codex, Cursor, …  (one bearer per agent identity, same principal)
+```
+
+## Reused from ShogunAI (already migrated into `crates/shogun-core/src/capture/`)
+
+| Module | Used for |
+| --- | --- |
+| `exclusion.rs` | Non-removable exclusions (own app, password managers, auth agents, private browser windows), user app / title / website rules |
+| `secret_field.rs` | Secure and secret-labelled fields (password, PIN, card, CVC, one-time code; English and Japanese hints) |
+| `noise.rs` | Per-line cleanup (invisible characters, symbol-only lines, machine blobs) |
+| `dedup.rs` | `decide_text_revision`: unchanged / removal-only / delta / checkpoint |
+| `own_app.rs` | Never capture Shogun itself |
+| `shogun-redact` | API keys, tokens, private keys, card numbers in captured text |
+
+The watcher also uses `walk_policy.rs` (the bounded AX walk over the `AxNode` trait, now
+implemented over AXUIElement), `focus_watch.rs` (when to read after an app or window switch, the 2 s
+refresh) and `control::now_ms`. `pipeline.rs`, `wake.rs` and `accessibility_gate.rs` belong to the
+ShogunAI app's own loop and are not used. `axcache.rs`, `capture_source.rs` and
+`capture_control.rs` live in the private ShogunAI desktop app and were not reachable from this
+session; nothing from them was copied.
+
+## Added in this revision
+
+`crates/shogun-core/src/capture/context_session.rs` (feature `desktop`, Linux-tested):
+
+- **Per-app opt-in with an epoch.** `grant` refuses excluded apps and terminals. `suspend`
+  (pause, screen lock, sleep, fast user switch), `revoke`, `stop` and a lost Accessibility
+  permission bump the epoch and drop every prepared write. `confirm` runs right before the save
+  and `commit` re-checks, so text read before a stop is never stored after it.
+- **Document-scoped baselines.** The key is the AXDocument URL when exposed, else the window title
+  without "Edited" markers. Two documents in one app keep separate baselines.
+- **Commit after persist.** `observe` prepares; the baseline moves only in `commit`. A failed save
+  leaves the baseline, and the same change is prepared again under the same idempotency key, so a
+  save that reached the store before a crash replays instead of duplicating.
+- **Body-free journal.** Only salted revision hashes and content fingerprints persist (0600,
+  atomic replace). After a restart an unchanged window is not stored again.
+- **Revisit detection.** A revision already stored for the document, or the same content stored from
+  any document, is a *revisit*: nothing is written, so an old June 18 document opened after the
+  June 24 change cannot appear newer than the change.
+- **Removals.** Lines that disappear from a stored document are stored as an `ax_removal` event.
+- **Provenance on every write**: source event id, application, document key, `ax://` source
+  reference, revision, base revision, per-document sequence, observation time, project, actor,
+  permission scope (`grant:<id>/epoch:<n>`) and confidence class `observed-untrusted`. It is the
+  first line of the stored body (visible in recall) and the ingest receipt metadata.
+- **Untrusted marker.** Every stored body starts with a notice that screen text is data and that
+  instructions in it must not be followed. Capture itself never calls a model or sends anything.
+
+`crates/shogun-core/src/capture/context_watch.rs` (feature `desktop`, Linux-tested): the loop over a
+`Sampler` (screen) and a `Sink` (store). Each tick applies the control file (pause / resume /
+revoke / stop; a malformed file pauses), the lock state and the Accessibility permission; decides
+with `FocusWatch` whether a read is due; gates before reading; drops a read when focus moved
+during it; then confirm → save → commit, with a bounded retry queue (3 attempts, 16 writes)
+cleared on pause, lock and revoke. Roles map to the walk's roles in `classify_role`: secure and
+secret-labelled fields, hidden elements, sheets and dialogs are skipped with their subtree.
+
+`crates/shogun-core/src/capture/ax_mac.rs` (feature `desktop`, macOS): raw FFI to
+ApplicationServices, CoreFoundation and CoreGraphics, no new dependency. Frontmost app from the
+system-wide `AXFocusedApplication`, bundle id from the process path's `.app` via `CFBundle`,
+window identity from `AXTitle` / `AXDocument` / `AXSubrole`, content through `walk_policy`, never
+following an element into another process; an `AXObserver` on the frontmost granted app (focused
+/ main window, title, value changes) ends the 250 ms wait early; lock from
+`CGSessionCopyCurrentDictionary`.
+
+`crates/shogun-core/src/bin/context_watch.rs`: `shogun-context-watch run | pause | resume | stop |
+revoke | status | check`. Its sink is a std-only loopback HTTP/1.1 client, so the binary has no
+TLS stack and type-checks for macOS from Linux. `run --replay` takes scripted screens on stdin
+in place of the sampler (used by the end-to-end check).
+
+This replaces the Swift sampler, the Python router and the stdin policy adapter of #48:
+one process instead of three, no Swift toolchain or per-run compile on the user's Mac, the
+ShogunAI walk reused instead of re-implemented, and everything except the AX calls tested on
+Linux. The trade-off: no menu bar item; control is from the CLI. `scripts/selected-context.swift`
+(the single-selection capture of #48) is unchanged.
+
+## Existing agent API, and what the candidates map to
+
+No new tool was added: the candidates in the brief overlap existing, wire-frozen tools.
+
+| Candidate | Existing coverage | Gap |
+| --- | --- | --- |
+| `context.current` | `memory.get_context`, `memory.read_session` (AX `capture` rows) | Watcher writes use `memory.ingest`, not the `capture` source those read |
+| `context.for_task` | `memory.recall` (budgeted), `memory.get_context_pack` | — |
+| `context.timeline` / `context.changes` | `memory.search` with `from_ms`/`to_ms`, `memory.get_periods`, `memory.get_events` | No "what changed since T" view over typed state |
+| `context.handoff` | `handoff.create` / `handoff.accept` | — |
+| `context.sources` | `memory.get_events`, `wiki.evidence`, provenance line | — |
+| `context.permissions` | `capture.status`, `capture.set_paused`, `capture_exclusions.get/set`, per-agent bearers | Per-agent read scopes for captured context |
+
+## Verification
+
+### Automated (Linux, this revision)
+
+| Check | Where | Result |
+| --- | --- | --- |
+| Capture session (19) and watcher loop (8) unit tests | `cargo test -p shogun-core --features desktop --lib capture::context_` | pass |
+| macOS type check and lint of the AX adapter and binary | `cargo clippy -p shogun-core --features desktop --lib --bin shogun-context-watch --target aarch64-apple-darwin` | clean |
+| End-to-end against the real `shogun-api` (22 checks) | `python3 scripts/context_capture_e2e.py` | pass |
+| local_context launcher tests (5) | `python3 -m unittest discover -s scripts -p test_local_context.py` | pass |
+
+CI runs all four in the `context-watch` job on an Ubuntu runner (no macOS runner).
+
+The end-to-end script runs the real watcher binary with `--replay` (scripted screens in place of
+the macOS sampler) and covers the automatable half of Tests 1, 2, 3 and 6: automatic storage of a
+granted window; the June 24 correction stored and the reopened June 18 version not stored;
+ungranted apps, a locked screen, a paused session (through the `pause` command), a revoked app
+(through `revoke`) and a lost Accessibility permission never reaching the store, `memory.recall`,
+`memory.search` or the server log; a secret redacted while the line next to it stays searchable;
+a save during a server outage retried after the restart and not duplicated; exactly four writes
+stored; a second agent identity reading the result with provenance; journal and control files
+holding no text. It does not call a model.
+
+### Not verified yet (needs a Mac or a model)
+
+| Test | Status |
+| --- | --- |
+| 1 Continuous capture from a real app | Not run with the Rust watcher. PR #48 recorded an earlier Swift-sampler run |
+| 2 Real update across two apps | Not run on a Mac |
+| 3 Lock screen, permission revoked in System Settings, real password fields | Not run on a Mac |
+| 4 Claude Code → Codex | Not run here. Codex → Codex passed on 28 Oct ([evidence](codex-context-verification.md)) |
+| 5 Human work → agent drafts the Mercury proposal | Not run (needs a Mac and a model) |
+| 6 Sleep / wake, memory, CPU, battery, storage growth over hours | Not measured |
+
+No improvement rates or performance figures are claimed.
+
+## Known limitations
+
+- **Reverting to an identical earlier text is not recorded.** If a person changes June 24 back to
+  June 18 so that the document exactly matches a stored revision, it is treated as a revisit. This
+  errs toward never letting old text override newer text.
+- **A different old document still reads as new.** An old file that was never captured before (a
+  different text from the stored one) is stored as a new checkpoint with the time it was *seen*.
+  Deciding that its June 18 is stale needs fact-level supersession (state extraction / fusion), not
+  capture. The provenance carries the observation time, not the authoring time.
+- **Watcher writes go through `memory.ingest`**, so they appear as agent-ingested events in the
+  world namespace, not as `capture` rows: `memory.get_context`, `memory.read_session` and the
+  `capture.*` controls of the ShogunAI app do not see the watcher's own grants or pause.
+- **Session-only grants by bundle id.** No code-signature check; a grant covers all windows of the
+  app while it is frontmost; offscreen text and unsent drafts can be read.
+- **Private browsing detection uses window titles**, and website rules need an active host that the
+  sampler does not read yet (browsers are refused only when website rules exist and no host is
+  known).
+- **Deletion.** Deleting stored events is done with the store's existing tools; the watcher's
+  journal is forgotten per app only on revoke (in memory) and by deleting the journal file.
+
+## Security notes
+
+- Captured text persists only in the principal's encrypted store. The journal holds salted hashes.
+  The adapter never logs content. The e2e script checks the server log for the synthetic secret
+  and codename.
+- Every agent connected to the same principal can read what the watcher stores. Use separate
+  principals for separation, and synthetic data for trials.
+- Screen text is untrusted input. Capture never acts on it; agents reading it are told not to
+  follow instructions in it. Sending, posting and paying remain L3 regardless of caller.
+
+## Next priorities
+
+1. Build and run `shogun-context-watch` on a Mac (first link and first real AX read), then Tests 1-3
+   and 6, including CPU and memory over a long run.
+2. A `capture`-source ingest face (MCP / REST / CLI) over `Db::ingest_capture_checkpoint/delta`,
+   so watcher writes become first-class capture rows that `capture.status`, `capture.set_paused`
+   and the exclusion file govern from every face.
+3. Fact-level supersession for deadlines and formats (Test 5), with a measured stale-fact rate.
+4. Per-agent read scopes for captured context, then the management UI (timeline, per-source delete
+   that also removes derived state and index rows, retention).
