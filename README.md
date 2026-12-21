@@ -22,6 +22,8 @@ The release is pinned to an older source revision than current `main`; newer bri
 
 ## Quickstart: save and recall a source
 
+[Two-client setup and optional macOS selection preview](docs/local-context.md)
+
 This local example uses **synthetic text, no model calls and no hosted account**. It proves authenticated storage and retrieval. It does not automatically extract the rich people/project/commitment state shown in the website illustrations.
 
 Prerequisites: Git, Rust stable, a native C/C++ toolchain, Python 3 and curl. Linux builds also need `clang` and `pkg-config`; macOS needs its command-line developer tools. Allow several GB of disk space for compilation. Node/pnpm are not needed for this Rust/REST example.

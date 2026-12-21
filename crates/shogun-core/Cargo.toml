@@ -207,3 +207,11 @@ ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] 
 
 [lints]
 workspace = true
+
+[[bin]]
+# The standalone context watcher preview (docs/context-capture.md). Desktop-only; no TLS stack, so
+# `cargo check --target aarch64-apple-darwin --features desktop --bin shogun-context-watch` runs
+# on Linux CI.
+name = "shogun-context-watch"
+path = "src/bin/context_watch.rs"
+required-features = ["desktop"]

@@ -1,6 +1,7 @@
 name: CI
 
-# Linux only. Every workspace member builds and tests here; there is no macOS-only crate.
+# Linux only. Every workspace member builds and tests here; there is no macOS-only crate. macOS-only
+# code (the context watcher's Accessibility adapter) is type-checked with the aarch64-apple-darwin target.
 # Mirrors the local verification block in CLAUDE.md.
 
 on:
@@ -58,6 +59,36 @@ jobs:
           TZ: Asia/Kolkata
       - name: Maya source-to-handoff replay (synthetic model answers, no network)
         run: cargo run --locked -p shogun-core --features daemon-server --example maya_handoff
+
+  context-watch:
+    # The Mac context watcher without a macOS runner: its policy, loop and write path are tested on
+    # Linux (scripted screens against the real server), and its Accessibility adapter and binary are
+    # type-checked and linted for macOS. Real Accessibility reads still need a manual Mac run.
+    name: context watcher (macOS check, tests, e2e)
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: context-watch
+      - name: clippy for macOS (Accessibility adapter and watcher binary)
+        run: cargo clippy --locked -p shogun-core --features desktop --lib --bin shogun-context-watch --target aarch64-apple-darwin
+      - name: capture session and watcher loop tests
+        run: cargo test --locked -p shogun-core --features desktop --lib capture::context_
+      - name: build the watcher and the local server
+        run: |
+          cargo build --locked -p shogun-core --features desktop --bin shogun-context-watch
+          cargo build --locked --profile fast -p shogun-core --features daemon-server --bin shogun-api
+      - name: end-to-end capture check (synthetic data, no model)
+        run: python3 scripts/context_capture_e2e.py
+      - name: local context launcher tests
+        run: python3 -m unittest discover -s scripts -p test_local_context.py
 
   guards:
     name: invariant guards
