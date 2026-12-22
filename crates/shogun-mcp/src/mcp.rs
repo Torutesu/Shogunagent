@@ -2308,6 +2308,7 @@ fn tool_title(tool: Tool) -> &'static str {
         Tool::DreamRetry => "Retry the nightly review",
         Tool::CaptureStatus => "Capture status",
         Tool::CaptureSetPaused => "Pause or resume capture",
+        Tool::CaptureIngest => "Store a capture watcher's window read",
         Tool::LessonsList => "List lessons",
         Tool::LessonsSetActive => "Switch a lesson on or off",
         Tool::VisualRecallStatus => "Visual recall status",
@@ -2840,6 +2841,7 @@ user said.",
         Tool::CaptureSetPaused => ("Pause screen capture, or ask to resume it; connector sync continues. Pausing is L1. \
 Resuming ({\"paused\":false}) while the user has capture paused is L3: it returns { pending, approval_id } and capture \
 stays paused until the user approves it in ShogunAI. Ending a timed pause early is refused", json!({ "paused": { "type": "boolean" }, "resume_at_ms": { "type": ["integer", "null"], "description": "Optional Unix milliseconds, within the next 26 hours" } })),
+        Tool::CaptureIngest => (crate::capture_ingest_api::DESCRIPTION, crate::capture_ingest_api::schema()),
         Tool::VisualRecallSetEnabled => (
             "Turn visual recall (encrypted screen frames kept on this Mac) on or off. Enabling it while it is off is L3: \
 it returns pending with an approval_id and changes nothing until the user approves it in ShogunAI (poll actions.status). \
@@ -3171,6 +3173,10 @@ Records an item was linked to are not touched. Only delete what the user asked t
     }
     if tool == Tool::MemoryIngest {
         descriptor["inputSchema"]["required"] = json!(["source", "actor", "idempotency_key"]);
+        descriptor["inputSchema"]["additionalProperties"] = json!(false);
+    }
+    if tool == Tool::CaptureIngest {
+        descriptor["inputSchema"]["required"] = json!(["bundle_id", "kind", "text", "idempotency_key"]);
         descriptor["inputSchema"]["additionalProperties"] = json!(false);
     }
     if tool == Tool::MemoryIngestWebhook {

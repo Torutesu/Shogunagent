@@ -50,7 +50,7 @@ pub fn cost_class(tool: Tool) -> CostClass {
         // rail is the stub), and asking for or revoking a mandate is free at the call like
         // `actions.execute` queuing an L3 (the gateway's `FREE_RUN_TOOLS`).
         ApiLevel::Write(_) if crate::payments_api::is_payments_tool(tool) => CostClass::Run,
-        ApiLevel::Write(_) if matches!(tool, Tool::MemoryAppendNote | Tool::MemoryIngest | Tool::MemoryIngestWebhook | Tool::MemoryFs | Tool::HandoffAccept) => CostClass::Ingest,
+        ApiLevel::Write(_) if matches!(tool, Tool::MemoryAppendNote | Tool::MemoryIngest | Tool::MemoryIngestWebhook | Tool::CaptureIngest | Tool::MemoryFs | Tool::HandoffAccept) => CostClass::Ingest,
         ApiLevel::Write(_) => CostClass::ModelOp,
     }
 }

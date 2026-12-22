@@ -70,7 +70,7 @@ const FREE_PREFIXES = ["state.", "approvals."] as const;
 
 /** E35: `handoff.accept` stores the handoff in the receiver's scratch through the ingest path,
  * settled per event the core stored (its `Mcp-Quantity`). */
-export const INGEST_TOOLS: ReadonlySet<string> = new Set(["memory.ingest", "memory.append_note", "handoff.accept", "memory.ingest_webhook"]);
+export const INGEST_TOOLS: ReadonlySet<string> = new Set(["memory.ingest", "memory.append_note", "handoff.accept", "memory.ingest_webhook", "capture.ingest"]);
 
 /** E46: `payments.spend` is a run of the payment rail; asking for or revoking a mandate needs the
  * same `run` scope (an agent that may spend), free at the call. */

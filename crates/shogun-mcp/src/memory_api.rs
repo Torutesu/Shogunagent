@@ -201,6 +201,11 @@ pub enum Tool {
     DreamRetry,
     CaptureStatus,
     CaptureSetPaused,
+    /// A local screen-capture watcher's write (`shogun-context-watch`): one consented window
+    /// checkpoint or delta, stored as a `capture` event. The core refuses it while capture is
+    /// paused or the app / website is excluded, so `capture.set_paused` and
+    /// `capture_exclusions.set` govern the watcher from every face. L1, metered as ingest.
+    CaptureIngest,
     /// Learned lessons (L5): the same rows the Learned UI lists — id, kind, scope,
     /// instruction, confidence, evidence_count, active. Never `feedback_events` text.
     LessonsList,
@@ -525,6 +530,7 @@ pub const ALL_TOOLS: &[Tool] = &[
     Tool::DreamRetry,
     Tool::CaptureStatus,
     Tool::CaptureSetPaused,
+    Tool::CaptureIngest,
     Tool::LessonsList,
     Tool::LessonsSetActive,
     Tool::VisualRecallStatus,
@@ -698,6 +704,7 @@ impl Tool {
             Tool::DreamRetry => "dream.retry",
             Tool::CaptureStatus => "capture.status",
             Tool::CaptureSetPaused => "capture.set_paused",
+            Tool::CaptureIngest => "capture.ingest",
             Tool::LessonsList => "lessons.list",
             Tool::LessonsSetActive => "lessons.set_active",
             Tool::VisualRecallStatus => "visual_recall.status",
@@ -955,6 +962,9 @@ pub fn tool_level(tool: Tool) -> ApiLevel {
         // user's in-app approval on every face (#897, `capture_pause_api`). The desktop's own
         // pause switch is the user's.
         Tool::CaptureSetPaused => ApiLevel::Write(Level::L3),
+        // Stores one consented window read; it can only add evidence to the local store and
+        // never sends anything. The core refuses it while capture is paused or excluded.
+        Tool::CaptureIngest => ApiLevel::Write(Level::L1),
         Tool::MemoryNotesChange | Tool::LessonsSetActive => ApiLevel::Write(Level::L1),
         Tool::StateDisputesResolve => ApiLevel::Write(Level::L1),
         Tool::StateUpdate | Tool::StateDelete | Tool::StateCreate => ApiLevel::Write(Level::L1),
@@ -1259,7 +1269,10 @@ pub fn tool_group(tool: Tool) -> ToolGroup {
         | Tool::MemoryImportList
         | Tool::MemoryImportDelete
         // E44: provider webhook deliveries, another way memory is filled from outside.
-        | Tool::MemoryIngestWebhook => ToolGroup::Import,
+        | Tool::MemoryIngestWebhook
+        // A capture watcher's writes: another way memory is filled from outside, never a
+        // mid-task tool for an agent.
+        | Tool::CaptureIngest => ToolGroup::Import,
         Tool::MemoryNotesList
         | Tool::MemoryNotesChange
         | Tool::StateCommitmentsGet
@@ -2831,6 +2844,7 @@ mod tests {
                             | Tool::MemoryAppendNote
                             | Tool::MemoryIngest
                             | Tool::MemoryIngestWebhook
+                            | Tool::CaptureIngest
                             | Tool::MemoryFs
                             | Tool::HandoffAccept
                             | Tool::PaymentsMandatesRequest

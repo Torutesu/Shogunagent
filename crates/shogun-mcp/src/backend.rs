@@ -696,6 +696,15 @@ pub trait MemoryBackend: Send + Sync {
         Err("ingest_unavailable".to_string())
     }
 
+    /// `capture.ingest`: store one watcher window read unless capture is paused or the app or
+    /// website is excluded, replaying a repeated key.
+    fn capture_ingest(
+        &self,
+        _request: &crate::capture_ingest_api::CaptureIngest,
+    ) -> Result<crate::capture_ingest_api::CaptureOutcome, crate::capture_ingest_api::CaptureRefusal> {
+        Err(crate::capture_ingest_api::CaptureRefusal::Unavailable)
+    }
+
     /// Internal connector snapshot ingestion: retain changed bodies even when nearly identical.
     /// Shares ingest's sanitization, authorization and atomic receipts, but reuses evidence only
     /// for identical sanitized text at the same source timestamp. Different timestamps remain
@@ -846,6 +855,12 @@ impl<T: MemoryBackend + ?Sized> MemoryBackend for std::sync::Arc<T> {
     }
     fn ingest(&self, request: &crate::ingest_api::IngestRequest) -> Result<crate::ingest_api::IngestOutcome, String> {
         (**self).ingest(request)
+    }
+    fn capture_ingest(
+        &self,
+        request: &crate::capture_ingest_api::CaptureIngest,
+    ) -> Result<crate::capture_ingest_api::CaptureOutcome, crate::capture_ingest_api::CaptureRefusal> {
+        (**self).capture_ingest(request)
     }
     fn ingest_versioned_snapshot(&self, request: &crate::ingest_api::IngestRequest) -> Result<crate::ingest_api::IngestOutcome, String> {
         (**self).ingest_versioned_snapshot(request)

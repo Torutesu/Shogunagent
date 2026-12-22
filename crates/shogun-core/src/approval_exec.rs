@@ -41,6 +41,10 @@ pub type SinkFor = Arc<dyn Fn(Option<&str>) -> Option<Box<dyn TraceabilitySink>>
 /// The store of a principal (`None`: it cannot be opened, so nothing is granted or paid).
 pub type StoreFor = Arc<dyn Fn(Option<&str>) -> Option<crate::daemon::Db> + Send + Sync>;
 
+/// The directory of a principal's capture settings (`capture_control.json`, `exclusions.json`);
+/// `None` when it has no store.
+pub type CaptureDirFor = Arc<dyn Fn(Option<&str>) -> Option<std::path::PathBuf> + Send + Sync>;
+
 /// Runs approved actions through [`execute_send`].
 pub struct SendExecExecutor {
     transports: Arc<dyn SendTransports>,
@@ -48,11 +52,14 @@ pub struct SendExecExecutor {
     /// E46: where an approved mandate grant is written and an approved payment recorded. Without
     /// it both are `not_executable` (nothing granted, nothing paid).
     stores: Option<StoreFor>,
+    /// Where an approved end of a capture pause, or removal of a capture exclusion, is applied.
+    /// Without it both are `not_executable` and capture stays as restricted as it was.
+    capture: Option<CaptureDirFor>,
 }
 
 impl SendExecExecutor {
     pub fn new(transports: Arc<dyn SendTransports>, sinks: SinkFor) -> Self {
-        Self { transports, sinks, stores: None }
+        Self { transports, sinks, stores: None, capture: None }
     }
 
     /// Apply approved payment mandates and payments (E46) in each principal's store.
@@ -60,6 +67,50 @@ impl SendExecExecutor {
     pub fn with_payments(mut self, stores: StoreFor) -> Self {
         self.stores = Some(stores);
         self
+    }
+
+    /// Apply an approved `capture.set_paused` resume or `capture_exclusions.set` removal to the
+    /// principal's own capture settings.
+    #[must_use]
+    pub fn with_capture_controls(mut self, dirs: CaptureDirFor) -> Self {
+        self.capture = Some(dirs);
+        self
+    }
+
+    /// A human approved loosening a capture control. Only what the request showed is applied: a
+    /// pause that changed since, or an exclusion added since, fails closed as `invalid_target`.
+    fn execute_capture_control(&self, request: &ExecRequest<'_>) -> ExecOutcome {
+        use crate::capture::{control, exclusion};
+        let Some(dir) = self.capture.as_ref().and_then(|dirs| dirs(request.principal)) else {
+            return ExecOutcome::Failed("not_executable");
+        };
+        let applied = match &request.confirmed.action {
+            SendAction::UnpauseCapture { pause } => {
+                let path = dir.join("capture_control.json");
+                let now = control::now_ms();
+                control::acquire(&path).and_then(|guard| {
+                    // An unreadable pause file counts as a pause until resumed, as when it was asked.
+                    let status = guard.status(&path, now).unwrap_or(control::Status { paused: true, resume_at_ms: None });
+                    if !status.is_pause_until(pause.resume_at_ms, now) {
+                        return Err("the pause changed since the request".into());
+                    }
+                    guard.save(&path, control::Status::default(), now).map(|_| ())
+                })
+            }
+            SendAction::ResumeCapture { change } => exclusion::replace_policy_resuming_at_most(
+                &dir.join("exclusions.json"),
+                &change.apps,
+                &change.websites,
+                &change.resumed_apps,
+                &change.resumed_websites,
+            )
+            .map(|_| ()),
+            _ => return ExecOutcome::Failed("not_executable"),
+        };
+        match applied {
+            Ok(()) => ExecOutcome::Sent,
+            Err(_) => ExecOutcome::Failed("invalid_target"),
+        }
     }
 
     /// E46: a human approved a mandate grant or a payment. A grant is written into the
@@ -100,6 +151,9 @@ impl ApprovalExecutor for SendExecExecutor {
         let action = &request.confirmed.action;
         if matches!(action, SendAction::Pay { .. } | SendAction::GrantPaymentMandate { .. }) {
             return self.execute_payment(request);
+        }
+        if matches!(action, SendAction::UnpauseCapture { .. } | SendAction::ResumeCapture { .. }) {
+            return self.execute_capture_control(request);
         }
         if shogun_agents::permission::send_target_refusal(action).is_some() {
             return ExecOutcome::Failed("invalid_target");
@@ -309,6 +363,53 @@ mod tests {
         let bad = confirmed(SendAction::PostMessage { channel: "#design".into() });
         assert_eq!(exec.execute(&ExecRequest { approval_id: 4, principal: None, confirmed: &bad }), ExecOutcome::Failed("invalid_target"));
         assert_eq!((sent.load(Ordering::SeqCst), sink.rows.lock().unwrap().len()), (0, 0));
+    }
+
+    #[test]
+    fn an_approved_resume_ends_only_the_pause_it_was_asked_for() {
+        use crate::capture::{control, exclusion};
+        use shogun_agents::permission::{CaptureExclusionChange, PausedCapture};
+        let dir = std::env::temp_dir().join(format!("shogun-exec-capture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("capture_control.json");
+        let now = control::now_ms();
+        let pause = |resume_at_ms| {
+            control::acquire(&path).unwrap().save(&path, control::Status { paused: true, resume_at_ms }, now).unwrap();
+        };
+        let paused = || control::read_status(&path, now).unwrap().paused;
+        let run = |exec: &SendExecExecutor, action: SendAction| {
+            exec.execute(&ExecRequest { approval_id: 1, principal: Some("alice"), confirmed: &confirmed(action) })
+        };
+        let unpause = SendAction::UnpauseCapture { pause: PausedCapture { resume_at_ms: None } };
+
+        pause(None);
+        let (bare, _, _) = executor(Ok(()), false);
+        assert_eq!(run(&bare, unpause.clone()), ExecOutcome::Failed("not_executable"));
+        assert!(paused());
+
+        let (exec, sent, _) = executor(Ok(()), false);
+        let root = dir.clone();
+        let exec = exec.with_capture_controls(Arc::new(move |_| Some(root.clone())));
+        pause(Some(now + 3_600_000));
+        assert_eq!(run(&exec, unpause.clone()), ExecOutcome::Failed("invalid_target"), "another pause");
+        assert!(paused());
+        pause(None);
+        assert_eq!(run(&exec, unpause), ExecOutcome::Sent);
+        assert!(!paused());
+
+        // Only the exclusions the request showed can be removed.
+        let list = dir.join("exclusions.json");
+        let names = |apps: &[&str]| apps.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        exclusion::replace_policy(&list, &names(&["com.a", "com.b"]), &[]).unwrap();
+        let change = |apps: &[&str], resumed: &[&str]| SendAction::ResumeCapture {
+            change: CaptureExclusionChange { apps: names(apps), resumed_apps: names(resumed), ..Default::default() },
+        };
+        assert_eq!(run(&exec, change(&[], &["com.a"])), ExecOutcome::Failed("invalid_target"));
+        assert_eq!(run(&exec, change(&["com.b"], &["com.a"])), ExecOutcome::Sent);
+        assert_eq!(exclusion::load_policy(&list).user_apps(), vec!["com.b"]);
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "nothing leaves the device");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -160,6 +160,9 @@ pub struct DbBackend {
     forms_db_path: Option<PathBuf>,
     visual_recall_settings_path: Option<PathBuf>,
     capture_exclusions_path: Option<PathBuf>,
+    /// `capture_control.json` when it is set explicitly (a principal's directory); otherwise it
+    /// sits beside `memory_api.json` / `visual_recall.json`.
+    capture_control_path: Option<PathBuf>,
     memory_api_settings_path: Option<PathBuf>,
     onboarding_state_path: Option<PathBuf>,
     /// `account.json` (#148 P2), the desktop's account snapshot for `device.account.get`.
@@ -392,6 +395,7 @@ impl DbBackend {
             forms_db_path: None,
             visual_recall_settings_path: None,
             capture_exclusions_path: None,
+            capture_control_path: None,
             memory_api_settings_path: None,
             onboarding_state_path: shogun_mcp::plan_source::onboarding_json_path(),
             account_state_path: shogun_mcp::plan_source::account_json_path(),
@@ -736,6 +740,13 @@ impl DbBackend {
         self
     }
 
+    /// The capture pause file (`capture.status` / `capture.set_paused`, and the gate of
+    /// `capture.ingest`), for a store whose other settings files are not configured.
+    pub fn with_capture_control_path(mut self, path: PathBuf) -> Self {
+        self.capture_control_path = Some(path);
+        self
+    }
+
     /// `memory_api.json`: additional explicit opt-in and local profile data.
     pub fn with_memory_api_settings_path(mut self, path: PathBuf) -> Self {
         self.memory_api_settings_path = Some(path);
@@ -773,6 +784,9 @@ impl DbBackend {
     }
 
     fn capture_control_path(&self) -> Result<PathBuf, String> {
+        if let Some(path) = &self.capture_control_path {
+            return Ok(path.clone());
+        }
         self.memory_api_settings_path().or(self.visual_recall_settings_path())
             .and_then(Path::parent).map(|dir| dir.join("capture_control.json"))
             .ok_or_else(|| "Capture settings path is not configured.".into())
@@ -2520,6 +2534,33 @@ impl MemoryBackend for DbBackend {
         self.db.agent_ingest(request)
     }
 
+    /// A capture watcher's window read, gated by the user's capture controls so they govern every
+    /// watcher from every face. Both gates fail closed: a pause or exclusions file that cannot be
+    /// read refuses the write. The capture lock is held through the write, so a pause that
+    /// returned means nothing captured lands after it.
+    fn capture_ingest(
+        &self,
+        request: &shogun_mcp::capture_ingest_api::CaptureIngest,
+    ) -> Result<shogun_mcp::capture_ingest_api::CaptureOutcome, shogun_mcp::capture_ingest_api::CaptureRefusal> {
+        use crate::capture::{control, exclusion};
+        use shogun_mcp::capture_ingest_api::CaptureRefusal;
+        let path = self.capture_control_path().map_err(|_| CaptureRefusal::Paused)?;
+        let guard = control::acquire(&path).map_err(|_| CaptureRefusal::Unavailable)?;
+        if paused_now(guard.status(&path, control::now_ms())).paused {
+            return Err(CaptureRefusal::Paused);
+        }
+        let policy = match self.capture_exclusions_path() {
+            Some(path) if path.exists() => exclusion::try_load_policy(path).ok_or(CaptureRefusal::Excluded)?,
+            Some(path) => exclusion::load_policy(path),
+            None => exclusion::ExclusionPolicy::new(),
+        };
+        let (title, website) = (request.window_title.as_deref(), request.website.as_deref());
+        if policy.is_excluded_with_website(&request.bundle_id, title, website).is_some() {
+            return Err(CaptureRefusal::Excluded);
+        }
+        self.db.ingest_watched_capture(request).map_err(|_| CaptureRefusal::Unavailable)
+    }
+
     fn ingest_versioned_snapshot(
         &self,
         request: &shogun_mcp::ingest_api::IngestRequest,
@@ -2880,6 +2921,7 @@ impl MemoryBackend for DbBackend {
             | Tool::VisualRecallDeleteFrame
             | Tool::CaptureExclusionsGet
             | Tool::CaptureExclusionsSet
+            | Tool::CaptureIngest
             | Tool::MemoryAppendNote
             // Served by `ingest` / `recall` (E4-T3), never through the generic read channel.
             | Tool::MemoryIngest

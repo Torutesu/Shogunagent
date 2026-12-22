@@ -186,6 +186,8 @@ pub fn tool_handling(tool: Tool) -> ToolHandling {
         | Tool::MemoryAppendNote
         // An agent's own events join the log; they read nothing (E4-T3).
         | Tool::MemoryIngest
+        // A capture watcher's window read joins the log; it reads nothing.
+        | Tool::CaptureIngest
         // A provider delivery joins the log like an ingest; it reads nothing (E44).
         | Tool::MemoryIngestWebhook
         // The `/memories` tree is state rows and the caller's scratch: no meeting or screen text.

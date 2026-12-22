@@ -172,6 +172,8 @@ pub enum Command {
     /// `shogun dream retry` → resume the pending Batch review now (`dream.retry`).
     DreamRetry,
     Capture { paused: Option<bool>, minutes: Option<u32> },
+    /// `shogun capture ingest <json>` → one capture watcher write (`capture.ingest`).
+    CaptureIngest { body: String },
     /// `shogun api status` → report the running REST port (FR-API-01).
     ApiStatus,
     /// `shogun api tokens` → the issued Memory API tokens and their scopes, plus this caller's
@@ -782,6 +784,7 @@ impl Command {
             Command::DreamRetry => Tool::DreamRetry,
             Command::Capture { paused: None, .. } => Tool::CaptureStatus,
             Command::Capture { .. } => Tool::CaptureSetPaused,
+            Command::CaptureIngest { .. } => Tool::CaptureIngest,
             Command::Lessons(LessonsCommand::List(_)) => Tool::LessonsList,
             Command::Lessons(LessonsCommand::Enable { .. })
             | Command::Lessons(LessonsCommand::Disable { .. }) => Tool::LessonsSetActive,
