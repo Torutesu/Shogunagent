@@ -79,6 +79,9 @@ class RecallEvidence:
     source: str
     excerpt: str
     title: str | None = None
+    # Values this event states that another source says no longer stand: subject, attribute,
+    # value and current (None when the sources conflict).
+    outdated: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, d: Any) -> RecallEvidence:
@@ -86,6 +89,7 @@ class RecallEvidence:
         return cls(
             event_id=int(d.get("event_id", 0) or 0), ts_ms=int(d.get("ts_ms", 0) or 0), source=str(d.get("source", "")),
             excerpt=str(d.get("excerpt", "")), title=d.get("title") if isinstance(d.get("title"), str) else None,
+            outdated=[_d(x) for x in d.get("outdated") or []],
         )
 
 
@@ -95,6 +99,9 @@ class RecallResult:
     facts: list[str] = field(default_factory=list)
     possibly: list[str] = field(default_factory=list)
     evidence: list[RecallEvidence] = field(default_factory=list)
+    # Deadlines and formats the sources say changed ("changed") or disagree about ("conflicting"):
+    # subject, attribute, status, band, current, conflicting, superseded. What sources say, not a fact.
+    revisions: list[dict[str, Any]] = field(default_factory=list)
     truncated: bool = False
     budget_tokens: int = 0
     used_tokens: int = 0
@@ -110,6 +117,7 @@ class RecallResult:
             facts=[str(x) for x in r.get("facts") or []],
             possibly=[str(x) for x in r.get("possibly") or []],
             evidence=[RecallEvidence.from_dict(x) for x in r.get("evidence") or []],
+            revisions=[_d(x) for x in r.get("revisions") or []],
             truncated=bool(r.get("truncated", False)),
             budget_tokens=int(r.get("budget_tokens", 0) or 0),
             used_tokens=int(r.get("used_tokens", 0) or 0),

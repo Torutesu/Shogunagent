@@ -125,7 +125,7 @@ new tool is a write, `capture.ingest`, for the watcher itself.
 | --- | --- | --- |
 | Capture session (19) and watcher loop (9) unit tests | `cargo test -p shogun-core --features desktop --lib capture::context_` | pass |
 | macOS type check and lint of the AX adapter and binary | `cargo clippy -p shogun-core --features desktop --lib --bin shogun-context-watch --target aarch64-apple-darwin` | clean |
-| End-to-end against the real `shogun-api` (26 checks) | `python3 scripts/context_capture_e2e.py` | pass |
+| End-to-end against the real `shogun-api` (32 checks) | `python3 scripts/context_capture_e2e.py` | pass |
 | local_context launcher tests (5) | `python3 -m unittest discover -s scripts -p test_local_context.py` | pass |
 
 CI runs all four in the `context-watch` job on an Ubuntu runner (no macOS runner).
@@ -155,15 +155,40 @@ holding no text. It does not call a model.
 
 No improvement rates or performance figures are claimed.
 
+## Which value stands (supersession)
+
+`crates/shogun-memory/src/fact_values.rs`, schema V108. When any event is stored (screen capture,
+`memory.ingest`, connectors), fixed rules read the deadline and submission format it states for a
+named project, in Japanese or English. No model is called. `memory.recall` then works out, from the
+sources the caller may read, which value stands:
+
+| The sources say | Recall reports |
+| --- | --- |
+| "changed from June 18 to June 24" | June 24 stands. June 18 is outdated however late it is seen again, until a later change goes back to it |
+| "changed to June 24" (no old value) | June 24 stands over everything seen before it, earlier changes included. A different plain value seen later is a conflict |
+| Changed, changed back, then the first change seen again | A conflict: it may be the old mail or a new change |
+| A labelled line edited in the same captured window | The latest line stands |
+| Two values and no change | A conflict with both sources. Recency never decides |
+| A proposal, question, negation or condition | Nothing: it is not a change |
+
+The result is in `revisions` (`status`, `current`, `conflicting`, `superseded`, each with its event
+id and quote) and in `outdated` on each evidence row. It is always the `low` band: a report of what
+sources say, never a fact. The same object is returned over MCP, REST and CLI. Outdated evidence is
+kept and sorted last. Nothing is edited or deleted, and the verdict is not stored: deleting the
+event that announced a change takes the change back.
+
+Any agent that can write to the principal's world namespace can state a change, so agents should
+check the cited event before acting on one.
+
 ## Known limitations
 
 - **Reverting to an identical earlier text is not recorded.** If a person changes June 24 back to
   June 18 so that the document exactly matches a stored revision, it is treated as a revisit. This
   errs toward never letting old text override newer text.
-- **A different old document still reads as new.** An old file that was never captured before (a
-  different text from the stored one) is stored as a new checkpoint with the time it was *seen*.
-  Deciding that its June 18 is stale needs fact-level supersession (state extraction / fusion), not
-  capture. The provenance carries the observation time, not the authoring time.
+- **Supersession covers deadlines and submission formats only**, for sources stored from schema V108
+  on, in the fixed phrasings described under "Which value stands". Owners, budgets and other fields,
+  weekday or relative dates, and changes worded another way are not read; an old document about
+  them still reads as new.
 - **The event time is when the store took the write**, not when the window was read. They differ
   only for a write retried after a server outage; the provenance line keeps the observation time.
 - **Ending a pause over the API needs a person.** `capture.set_paused` can pause from any agent, but
@@ -192,6 +217,6 @@ No improvement rates or performance figures are claimed.
 
 1. Build and run `shogun-context-watch` on a Mac (first link and first real AX read), then Tests 1-3
    and 6, including CPU and memory over a long run.
-2. Fact-level supersession for deadlines and formats (Test 5), with a measured stale-fact rate.
+2. Test 5 with a real agent (costs model fees), to measure how often it uses an outdated value.
 3. Per-agent read scopes for captured context, then the management UI (timeline, per-source delete
    that also removes derived state and index rows, retention).

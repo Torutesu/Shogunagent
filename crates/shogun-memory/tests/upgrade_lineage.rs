@@ -153,7 +153,7 @@ fn assert_shipped_upgrade(release: &str, head: u32) -> TestResult {
     let conn = product_upgrade(&path)
         .unwrap_or_else(|e| panic!("{release} (V{head}) store fails the product upgrade: {e}"));
     assert_eq!(schema_version(&conn)?, Some(LATEST_SCHEMA_VERSION), "{release} (V{head})");
-    for table in ["event_processing_receipts", "event_processing_failures", "memory_processing_runtime"] {
+    for table in ["event_processing_receipts", "event_processing_failures", "memory_processing_runtime", "fact_values"] {
         let count: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
         assert_eq!(count, 0, "{release}: no fabricated processing history in {table}");
     }

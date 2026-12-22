@@ -226,6 +226,53 @@ def run(server, store, port):
     results.append(check("reader never sees ungranted, locked, paused, revoked or untrusted text",
                          CODENAME not in everything))
     results.append(check("reader never sees the secret", FAKE_SECRET not in everything))
+    results += supersession(reader)
+    return results
+
+
+def supersession(reader):
+    """Which deadline and format stand, over documents the store has never seen before."""
+    results = []
+
+    def say(key, text):
+        local.call(reader, "memory.ingest", events=[{"content": text, "title": key}], source="synthetic",
+                   actor="agent:synthetic", thread_key=key, namespace="world", idempotency_key="supersession-" + key)
+
+    def recall(query):
+        return local.call(reader, "memory.recall", query=query, budget_tokens=4000)["result"]
+
+    def standing(query, attribute):
+        found = [r for r in recall(query)["revisions"] if r["attribute"] == attribute]
+        if len(found) != 1:
+            return None
+        r = found[0]
+        return (r["status"], r["current"] and r["current"]["value"], {s["value"] for s in r["superseded"]},
+                {s["value"] for s in r["conflicting"]})
+
+    old_copy = "Project Mercury\n古い提案メモ\n提出期限: 6月18日"
+    say("old-copy", old_copy)
+    results.append(check("T5 old document first seen after the correction does not win",
+                         standing("Project Mercury 提出期限", "deadline") == ("changed", "6月24日", {"6月18日"}, set()),
+                         standing("Project Mercury 提出期限", "deadline")))
+    outdated = [e for e in recall("Project Mercury 提出期限")["evidence"] if old_copy in e["excerpt"]]
+    results.append(check("T5 the old document is marked outdated in the evidence",
+                         len(outdated) == 1 and [o["current"] for o in outdated[0]["outdated"]] == ["6月24日"], outdated))
+    say("format", "Mercuryの提出形式がPDFからPowerPointに変更されました。")
+    results.append(check("T5 changed format replaces the old one",
+                         standing("Mercury 提出形式", "format") == ("changed", "PowerPoint", {"PDF"}, set()),
+                         standing("Mercury 提出形式", "format")))
+    say("proposal", "Mercuryの提出期限を6月24日から7月1日に変更したいです。")
+    results.append(check("T5 a proposed change changes nothing",
+                         standing("Project Mercury 提出期限", "deadline") == ("changed", "6月24日", {"6月18日"}, set())))
+    say("venus-a", "The Venus deadline is June 18.")
+    say("venus-b", "The Venus deadline is June 30.")
+    results.append(check("T5 unexplained disagreement is a conflict, not a guess",
+                         standing("Venus deadline", "deadline") == ("conflicting", None, set(), {"June 18", "June 30"}),
+                         standing("Venus deadline", "deadline")))
+    say("back", "The Mercury deadline moved from June 24 back to June 18.")
+    results.append(check("T5 a real change back is followed",
+                         standing("Project Mercury 提出期限", "deadline") == ("changed", "June 18", {"June 24"}, set()),
+                         standing("Project Mercury 提出期限", "deadline")))
     return results
 
 

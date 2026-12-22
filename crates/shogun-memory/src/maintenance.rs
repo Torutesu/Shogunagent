@@ -2807,6 +2807,8 @@ mod tests {
         const CASCADED: &[&str] = &[
             "event_processing_receipts",
             "event_processing_failures",
+            // V108: stated values go with the event that states them.
+            "fact_values",
             "dream_batch_items",
             "dream_brief_effects",
             "dream_cycle_inputs",
