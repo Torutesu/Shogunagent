@@ -19,7 +19,7 @@ shogun-context-watch (crates/shogun-core/src/bin/context_watch.rs), one process
                               confirm → save → commit, retry queue
   context_session             grants + epoch, exclusions, secret fields, noise, redaction,
                               document key, revision / revisit, delta or checkpoint, provenance
-  loopback HTTP sink          memory.ingest (idempotency key = source event id, ts_ms = observation time)
+  loopback HTTP sink          capture.ingest (idempotency key = source event id); the store checks pause and exclusions again
         │
 shogun-api (per-principal SQLCipher store) → memory.recall / search / get_events / state.* / handoff.*
         │  MCP / REST / CLI
@@ -105,11 +105,12 @@ Linux. The trade-off: no menu bar item; control is from the CLI. `scripts/select
 
 ## Existing agent API, and what the candidates map to
 
-No new tool was added: the candidates in the brief overlap existing, wire-frozen tools.
+No new read tool was added: the candidates in the brief overlap existing, wire-frozen tools. The one
+new tool is a write, `capture.ingest`, for the watcher itself.
 
 | Candidate | Existing coverage | Gap |
 | --- | --- | --- |
-| `context.current` | `memory.get_context`, `memory.read_session` (AX `capture` rows) | Watcher writes use `memory.ingest`, not the `capture` source those read |
+| `context.current` | `memory.get_context`, `memory.read_session` (AX `capture` rows) | — (watcher writes are `capture` rows) |
 | `context.for_task` | `memory.recall` (budgeted), `memory.get_context_pack` | — |
 | `context.timeline` / `context.changes` | `memory.search` with `from_ms`/`to_ms`, `memory.get_periods`, `memory.get_events` | No "what changed since T" view over typed state |
 | `context.handoff` | `handoff.create` / `handoff.accept` | — |
@@ -122,9 +123,9 @@ No new tool was added: the candidates in the brief overlap existing, wire-frozen
 
 | Check | Where | Result |
 | --- | --- | --- |
-| Capture session (19) and watcher loop (8) unit tests | `cargo test -p shogun-core --features desktop --lib capture::context_` | pass |
+| Capture session (19) and watcher loop (9) unit tests | `cargo test -p shogun-core --features desktop --lib capture::context_` | pass |
 | macOS type check and lint of the AX adapter and binary | `cargo clippy -p shogun-core --features desktop --lib --bin shogun-context-watch --target aarch64-apple-darwin` | clean |
-| End-to-end against the real `shogun-api` (22 checks) | `python3 scripts/context_capture_e2e.py` | pass |
+| End-to-end against the real `shogun-api` (26 checks) | `python3 scripts/context_capture_e2e.py` | pass |
 | local_context launcher tests (5) | `python3 -m unittest discover -s scripts -p test_local_context.py` | pass |
 
 CI runs all four in the `context-watch` job on an Ubuntu runner (no macOS runner).
@@ -136,7 +137,8 @@ ungranted apps, a locked screen, a paused session (through the `pause` command),
 (through `revoke`) and a lost Accessibility permission never reaching the store, `memory.recall`,
 `memory.search` or the server log; a secret redacted while the line next to it stays searchable;
 a save during a server outage retried after the restart and not duplicated; a second watcher on
-the same store refused; an app the user excludes while the watcher runs not stored; exactly four writes
+the same store refused; an app the user excludes while the watcher runs not stored; a pause or an
+exclusion set over MCP by another agent refusing the watcher at the store; exactly four writes
 stored; a second agent identity reading the result with provenance; journal and control files
 holding no text. It does not call a model.
 
@@ -162,9 +164,12 @@ No improvement rates or performance figures are claimed.
   different text from the stored one) is stored as a new checkpoint with the time it was *seen*.
   Deciding that its June 18 is stale needs fact-level supersession (state extraction / fusion), not
   capture. The provenance carries the observation time, not the authoring time.
-- **Watcher writes go through `memory.ingest`**, so they appear as agent-ingested events in the
-  world namespace, not as `capture` rows: `memory.get_context`, `memory.read_session` and the
-  `capture.*` controls of the ShogunAI app do not see the watcher's own grants or pause.
+- **The event time is when the store took the write**, not when the window was read. They differ
+  only for a write retried after a server outage; the provenance line keeps the observation time.
+- **Ending a pause over the API needs a person.** `capture.set_paused` can pause from any agent, but
+  resuming is an L3 approval, applied by the server once a person approves it (multi-principal
+  server) or in the ShogunAI app. The watcher's own `pause` / `resume` commands are separate and
+  stay under the control of whoever runs it.
 - **Session-only grants by bundle id.** No code-signature check; a grant covers all windows of the
   app while it is frontmost; offscreen text and unsent drafts can be read.
 - **Private browsing detection uses window titles**, and website rules need an active host that the
@@ -187,9 +192,6 @@ No improvement rates or performance figures are claimed.
 
 1. Build and run `shogun-context-watch` on a Mac (first link and first real AX read), then Tests 1-3
    and 6, including CPU and memory over a long run.
-2. A `capture`-source ingest face (MCP / REST / CLI) over `Db::ingest_capture_checkpoint/delta`,
-   so watcher writes become first-class capture rows that `capture.status`, `capture.set_paused`
-   and the exclusion file govern from every face.
-3. Fact-level supersession for deadlines and formats (Test 5), with a measured stale-fact rate.
-4. Per-agent read scopes for captured context, then the management UI (timeline, per-source delete
+2. Fact-level supersession for deadlines and formats (Test 5), with a measured stale-fact rate.
+3. Per-agent read scopes for captured context, then the management UI (timeline, per-source delete
    that also removes derived state and index rows, retention).

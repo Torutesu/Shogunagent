@@ -368,6 +368,7 @@ fn approval_executor(
     use shogun_core::approval_exec::{ConnectorTransports, SendExecExecutor, SinkFor};
     use shogun_core::tenancy::PrincipalId;
     let payment_store = store.clone();
+    let capture_store = store.clone();
     let sinks: SinkFor = Arc::new(move |principal: Option<&str>| {
         let id = PrincipalId::parse(principal?).ok()?;
         let open = store.open(&id).ok()?;
@@ -379,7 +380,17 @@ fn approval_executor(
         let open = payment_store.open(&id).ok()?;
         Some(open.db().clone())
     });
-    Arc::new(SendExecExecutor::new(Arc::new(ConnectorTransports::new(tokens)), sinks).with_payments(stores))
+    // An approved end of a capture pause (or removal of an exclusion) is applied beside it.
+    let capture: shogun_core::approval_exec::CaptureDirFor = Arc::new(move |principal: Option<&str>| {
+        let id = PrincipalId::parse(principal?).ok()?;
+        let open = capture_store.open(&id).ok()?;
+        open.path().parent().map(std::path::Path::to_path_buf)
+    });
+    Arc::new(
+        SendExecExecutor::new(Arc::new(ConnectorTransports::new(tokens)), sinks)
+            .with_payments(stores)
+            .with_capture_controls(capture),
+    )
 }
 
 /// How many backlog rows one embedding pass handles, and how often the pass runs.

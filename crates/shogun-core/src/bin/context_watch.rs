@@ -1,7 +1,7 @@
 //! `shogun-context-watch`: the standalone, session-scoped context watcher (preview, synthetic data only).
 //!
 //! One Rust process: the macOS Accessibility sampler (`capture::ax_mac`), the capture session
-//! (`capture::context_session`) and a sink that calls `memory.ingest` on the local server.
+//! (`capture::context_session`) and a sink that calls `capture.ingest` on the local server.
 //!
 //! ```text
 //! shogun-context-watch run --store DIR --project P --port N --token-file F --bundle ID [--bundle ID …]
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use shogun_core::capture::context_session::{ContextSession, Journal, PendingWrite};
-use shogun_core::capture::context_watch::{Control, Frontmost, Outcome, Sampler, Sink, WindowMeta, Watcher};
+use shogun_core::capture::context_watch::{Control, Frontmost, Outcome, Sampler, Sink, SinkError, WindowMeta, Watcher};
 use shogun_core::capture::control::now_ms;
 use shogun_core::capture::exclusion::{load_policy, try_load_policy};
 
@@ -60,13 +60,15 @@ fn fail(message: &str) -> ! {
     std::process::exit(2)
 }
 
-/// `memory.ingest` over the local MCP endpoint (loopback HTTP/1.1, std only: no TLS stack, so the
+/// `capture.ingest` over the local MCP endpoint (loopback HTTP/1.1, std only: no TLS stack, so the
 /// watcher builds for macOS from any host). Never logs the body or the token.
 struct McpSink {
     port: u16,
     token_file: PathBuf,
-    project: String,
 }
+
+/// The tool that stores a read; the core gates it by the user's capture controls.
+const TOOL: &str = "capture.ingest";
 
 /// Largest reply read from the local server.
 const MAX_REPLY: usize = 8 << 20;
@@ -106,7 +108,7 @@ impl McpSink {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let head = format!(
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n\
-             Accept: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: memory.ingest\r\n\
+             Accept: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: {TOOL}\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n",
             self.port,
             self.token()?,
@@ -140,42 +142,52 @@ impl McpSink {
     }
 }
 
-impl Sink for McpSink {
-    fn ingest(&mut self, write: &PendingWrite) -> Result<(), String> {
+/// A refusal by the user's capture controls, as `shogun_mcp::capture_ingest_api` words it (that
+/// crate is not linked here: the watcher build stays small). `context_capture_e2e.py` covers the
+/// match against the real server.
+fn refused_by_controls(message: &str) -> bool {
+    message.starts_with("capture_paused:") || message.starts_with("capture_excluded:")
+}
+
+impl McpSink {
+    fn store(&self, write: &PendingWrite) -> Result<(), SinkError> {
+        let retry = |message: &str| SinkError::Retry(message.to_string());
         let body = json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "memory.ingest", "arguments": {
-                "source": "context-watch",
-                "actor": write.provenance.actor,
-                "thread_key": self.project,
-                "namespace": "world",
+            "params": {"name": TOOL, "arguments": {
+                "bundle_id": write.provenance.application,
+                "window_title": write.title,
+                "website": write.website,
+                "kind": write.kind.capture_kind(),
+                "text": write.content,
                 "idempotency_key": write.idempotency_key(),
-                "metadata": write.provenance.metadata(),
-                "events": [{
-                    "content": write.content,
-                    "kind": write.kind.event_kind(),
-                    "title": write.title,
-                    "ts_ms": write.provenance.observed_at_ms.max(1),
-                }],
             }},
         });
-        let body = serde_json::to_vec(&body).map_err(|_| "Could not encode the write.".to_string())?;
-        let reply = self.post(&body)?;
-        let result = reply.get("result").ok_or("The server refused the write.")?;
-        if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
-            return Err("memory.ingest refused the write.".into());
+        let body = serde_json::to_vec(&body).map_err(|_| retry("Could not encode the write."))?;
+        let reply = self.post(&body).map_err(SinkError::Retry)?;
+        if reply.pointer("/error/message").and_then(Value::as_str).is_some_and(refused_by_controls) {
+            return Err(SinkError::Refused);
         }
-        let text = result
+        let result = reply.get("result").ok_or_else(|| retry("The server refused the write."))?;
+        if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+            return Err(retry("capture.ingest refused the write."));
+        }
+        // Only a receipt that names the stored event counts as saved.
+        result
             .pointer("/content/0/text")
             .and_then(Value::as_str)
-            .ok_or("Unreadable memory.ingest result.")?;
-        let data: Value = serde_json::from_str(text).map_err(|_| "Unreadable memory.ingest result.".to_string())?;
-        if data.get("error").is_some_and(|e| !e.is_null()) {
-            return Err("memory.ingest returned an error.".into());
-        }
-        Ok(())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|data| data.pointer("/result/event_id").and_then(Value::as_i64))
+            .map(|_| ())
+            .ok_or_else(|| retry("Unreadable capture.ingest result."))
+    }
+}
+
+impl Sink for McpSink {
+    fn ingest(&mut self, write: &PendingWrite) -> Result<(), SinkError> {
+        self.store(write)
     }
 }
 
@@ -272,7 +284,7 @@ fn run(args: &Args) -> io::Result<()> {
     }
     // Starting a run is the consent for this session: controls of an earlier run do not carry over.
     Control::default().save(&control_path).map_err(io::Error::other)?;
-    let sink = McpSink { port, token_file, project: project.clone() };
+    let sink = McpSink { port, token_file };
 
     if replay {
         let mut watcher = Watcher::new(session, Replay::default(), sink)

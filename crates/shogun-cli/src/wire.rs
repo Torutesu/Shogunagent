@@ -322,6 +322,7 @@ pub fn to_call(command: &Command, include_low: bool) -> Option<HttpCall> {
         Command::DreamStatus => get("/v1/dream/status".to_string()),
         Command::ProcessingStatus { id } => get(format!("/v1/memory/processing/{id}")),
         Command::DreamRetry => post("/v1/dream/retry".into(), "{}".to_string()),
+        Command::CaptureIngest { body } => post("/v1/capture/events".into(), body.clone()),
         Command::Capture { paused: None, .. } => get("/v1/capture/status".into()),
         Command::Capture { paused: Some(paused), minutes } => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)

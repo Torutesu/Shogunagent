@@ -41,6 +41,7 @@ pub(super) fn resolve(method: Method, path: &str) -> Result<Routed, RouteMiss> {
         },
         ["v1", "capture", "status"] => method_is(method, Method::Get, Routed::Read { tool: Tool::CaptureStatus, id: None }),
         ["v1", "capture", "paused"] => method_is(method, Method::Post, Routed::Write { tool: Tool::CaptureSetPaused, level: Level::L3 }),
+        ["v1", "capture", "events"] => method_is(method, Method::Post, Routed::Write { tool: Tool::CaptureIngest, level: Level::L1 }),
         ["v1", "wiki", "list"] => method_is(method, Method::Get, Routed::Read {tool:Tool::WikiList,id:None}),
         ["v1", "wiki", action @ ("evidence" | "neighbors")] => method_is(
             method, Method::Get, Routed::Read {
@@ -1310,6 +1311,7 @@ mod dashboard_tests {
             ("/v1/visual_recall/retention", Tool::VisualRecallSetRetention),
             ("/v1/agent/source", Tool::AgentSourceSet),
             ("/v1/capture/paused", Tool::CaptureSetPaused),
+            ("/v1/capture/events", Tool::CaptureIngest),
         ] {
             let Ok(Routed::Write { tool: found, level }) = resolve(Method::Post, path) else {
                 panic!("{path} must resolve to a write");

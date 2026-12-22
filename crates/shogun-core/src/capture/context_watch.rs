@@ -3,7 +3,7 @@
 //! One process replaces the earlier Swift sampler + Python router + Rust policy pipe: a
 //! [`Sampler`] reads the frontmost window (the macOS adapter is [`super::ax_mac`]; tests and the
 //! Linux end-to-end check use a scripted one), [`super::context_session::ContextSession`] decides
-//! what is stored, and a [`Sink`] writes it (the example binary's sink calls `memory.ingest` on the
+//! what is stored, and a [`Sink`] writes it (the binary's sink calls `capture.ingest` on the
 //! local server). Everything here runs and is tested on Linux.
 //!
 //! Each [`Watcher::tick`]:
@@ -80,9 +80,19 @@ pub trait Sampler {
     }
 }
 
-/// Stores a prepared write. `Err` keeps the baseline and queues a retry.
+/// Why a prepared write was not stored. Either way the baseline stays where it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SinkError {
+    /// The store could not be reached or failed: retried on later ticks.
+    Retry(String),
+    /// The user's capture controls refused it at the store (paused or excluded there): dropped,
+    /// so text read before a pause is not stored after it.
+    Refused,
+}
+
+/// Stores a prepared write.
 pub trait Sink {
-    fn ingest(&mut self, write: &PendingWrite) -> Result<(), String>;
+    fn ingest(&mut self, write: &PendingWrite) -> Result<(), SinkError>;
 }
 
 /// The user's controls, written by the CLI (`context_watch pause|resume|revoke`).
@@ -178,6 +188,8 @@ pub enum Outcome {
     SaveFailed { id: String },
     /// The pre-save check refused the write (paused, revoked, superseded).
     Dropped { reason: Skip },
+    /// The store refused it: capture is paused or the app or website excluded there. Not retried.
+    Refused { id: String },
     /// The control file asked the watcher to stop.
     Stopped,
 }
@@ -315,7 +327,11 @@ impl<S: Sampler, K: Sink> Watcher<S, K> {
                 self.saved += 1;
                 Outcome::Saved { kind: write.kind, id }
             }
-            Err(_) => {
+            Err(SinkError::Refused) => {
+                self.session.abort(&id);
+                Outcome::Refused { id }
+            }
+            Err(SinkError::Retry(_)) => {
                 if attempts + 1 >= MAX_ATTEMPTS {
                     self.session.abort(&id);
                 } else {
@@ -508,14 +524,17 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Store(Rc<RefCell<(Vec<PendingWrite>, u32)>>);
+    struct Store(Rc<RefCell<(Vec<PendingWrite>, u32)>>, Rc<RefCell<bool>>);
 
     impl Sink for Store {
-        fn ingest(&mut self, write: &PendingWrite) -> Result<(), String> {
+        fn ingest(&mut self, write: &PendingWrite) -> Result<(), SinkError> {
+            if *self.1.borrow() {
+                return Err(SinkError::Refused);
+            }
             let mut s = self.0.borrow_mut();
             if s.1 > 0 {
                 s.1 -= 1;
-                return Err("offline".into());
+                return Err(SinkError::Retry("offline".into()));
             }
             s.0.push(write.clone());
             Ok(())
@@ -584,6 +603,23 @@ mod tests {
         assert_eq!(w.retry_len(), 0);
         assert_eq!(store.0.borrow().0.len(), 1);
         assert_eq!(w.tick(at(t, 2_500), 3, false), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn a_write_the_store_refuses_is_dropped_and_read_again_later() {
+        let (mut w, screen, store) = setup();
+        let t = Instant::now();
+        *store.1.borrow_mut() = true;
+        assert!(matches!(w.tick(t, 1, false), Outcome::Refused { .. }));
+        assert_eq!(w.retry_len(), 0, "never retried");
+        // The controls are lifted: nothing is sent until the window is read again.
+        *store.1.borrow_mut() = false;
+        assert_eq!(w.tick(at(t, 250), 2, false), Outcome::Idle);
+        assert!(store.0.borrow().0.is_empty());
+        screen.0.borrow_mut().text = "Project Mercury".into();
+        assert!(matches!(w.tick(at(t, 2_500), 3, true), Outcome::Saved { kind: WriteKind::Checkpoint, .. }));
+        assert_eq!(store.0.borrow().0.len(), 1);
+        assert!(!store.0.borrow().0[0].content.contains("6月18日"));
     }
 
     #[test]

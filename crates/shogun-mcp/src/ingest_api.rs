@@ -177,7 +177,7 @@ pub struct RecallOutcome {
 
 /// Whether `tool` is served by this module.
 pub fn is_ingest_tool(tool: Tool) -> bool {
-    matches!(tool, Tool::MemoryIngest | Tool::MemoryRecall | Tool::MemoryIngestWebhook)
+    matches!(tool, Tool::MemoryIngest | Tool::MemoryRecall | Tool::MemoryIngestWebhook | Tool::CaptureIngest)
 }
 
 fn bounded_string(args: &Value, key: &str, max_chars: usize, required: bool) -> Result<Option<String>, String> {
@@ -407,6 +407,8 @@ pub fn serve<B: crate::backend::MemoryBackend + ?Sized>(tool: Tool, args: &Value
         }
         // E44: a provider webhook delivery, normalized to events, then the same ingest path.
         Tool::MemoryIngestWebhook => crate::webhook_ingest::serve(args, backend),
+        // A capture watcher's window read, gated by the user's capture controls.
+        Tool::CaptureIngest => crate::capture_ingest_api::serve(args, backend),
         _ => Err(Refusal::BadArguments("invalid_request: not an ingest tool.".into())),
     }
 }

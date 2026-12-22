@@ -74,7 +74,7 @@ impl CliError {
 fn expected_for(command: &str) -> Option<&'static str> {
     Some(match command {
         "forms" => "inspect | plan <session> <revision> <instruction...> | status <session> | apply <session> <revision> | close <session>",
-        "capture" => "status | pause [15m|30m|1h] | resume",
+        "capture" => "status | pause [15m|30m|1h] | resume | ingest <json>",
         "search depth" => "warm | auto | all",
         "search source kind" => "meeting | state | brief | person | project | thread | period",
         "config" => "path | show | validate",
@@ -953,6 +953,14 @@ fn parse_command(positionals: &[String]) -> Result<Command, CliError> {
             }
             _ => Err(CliError::MissingArgument("processing status <event-id>")),
         },
+        "capture" if rest.first().map(String::as_str) == Some("ingest") => {
+            // A capture watcher's write as `capture.ingest` takes it, validated by the shared parser.
+            let raw = join(&rest[1..]).ok_or(CliError::MissingArgument("<json>"))?;
+            shogun_mcp::capture_ingest_api::CaptureIngest::parse(&raw).map_err(CliError::BadInput)?;
+            let body: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|_| CliError::BadInput("capture ingest takes one JSON object".into()))?;
+            Ok(Command::CaptureIngest { body: body.to_string() })
+        }
         "capture" => match rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
             [] | ["status"] => Ok(Command::Capture { paused: None, minutes: None }),
             ["pause"] => Ok(Command::Capture { paused: Some(true), minutes: None }),
@@ -3175,6 +3183,11 @@ mod tests {
         assert_eq!(parse(&v(&["capture", "status"])).unwrap().command,
             Command::Capture { paused: None, minutes: None });
         assert!(parse(&v(&["capture", "pause", "forever"])).is_err());
+        let ingest = r#"{"bundle_id":"com.apple.TextEdit","kind":"delta","text":"Reviewer: Ken","idempotency_key":"ctx_1"}"#;
+        assert_eq!(parse(&v(&["capture", "ingest", ingest])).unwrap().command.tool(),
+            Some(shogun_mcp::memory_api::Tool::CaptureIngest));
+        assert!(parse(&v(&["capture", "ingest", r#"{"bundle_id":"a","kind":"delta","text":""}"#])).is_err());
+        assert!(parse(&v(&["capture", "ingest"])).is_err());
         assert!(parse(&v(&["capture", "resume", "1h"])).is_err());
         assert!(parse(&v(&["propose", "ignored"])).is_err());
     }

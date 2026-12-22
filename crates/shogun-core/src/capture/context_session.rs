@@ -111,12 +111,20 @@ pub enum WriteKind {
 }
 
 impl WriteKind {
-    /// The `kind` the store's event row gets.
+    /// The kind named in the provenance line.
     pub fn event_kind(self) -> &'static str {
         match self {
             WriteKind::Checkpoint => "ax_checkpoint",
             WriteKind::Addition => "ax_addition",
             WriteKind::Removal => "ax_removal",
+        }
+    }
+
+    /// The `kind` of the `capture.ingest` call that stores it.
+    pub fn capture_kind(self) -> &'static str {
+        match self {
+            WriteKind::Checkpoint => "checkpoint",
+            WriteKind::Addition | WriteKind::Removal => "delta",
         }
     }
 }
@@ -190,6 +198,8 @@ pub struct PendingWrite {
     pub content: String,
     /// The window title (cleaned, redacted, bounded) for the event's short label.
     pub title: String,
+    /// The active web host, when the sampler knows it: the store checks website exclusions again.
+    pub website: Option<String>,
     pub provenance: Provenance,
     epoch: u64,
     document_key: String,
@@ -602,6 +612,7 @@ impl ContextSession {
             kind,
             content,
             title,
+            website: obs.website.map(str::to_string),
             provenance,
             epoch: self.epoch,
             document_key: key,

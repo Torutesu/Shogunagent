@@ -120,6 +120,7 @@ pub mod voice_dictionary_api;
 pub mod voice_microphone_api;
 pub mod writing_voice_api;
 pub mod capture_exclusions_api;
+pub mod capture_ingest_api;
 pub mod capture_pause_api;
 pub mod visual_recall_settings_api;
 pub mod mail_archive_api;

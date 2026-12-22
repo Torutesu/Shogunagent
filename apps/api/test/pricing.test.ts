@@ -13,6 +13,7 @@ describe("classifyCall", () => {
     }
     expect(classifyCall("tools/call", "memory.ingest")).toBe("ingest");
     expect(classifyCall("tools/call", "memory.append_note")).toBe("ingest");
+    expect(classifyCall("tools/call", "capture.ingest")).toBe("ingest");
     expect(classifyCall("tools/call", "router.run")).toBe("run");
     expect(classifyCall("tools/call", "actions.execute")).toBe("run");
     expect(classifyCall("tools/call", "memory.summarize")).toBe("model_op");

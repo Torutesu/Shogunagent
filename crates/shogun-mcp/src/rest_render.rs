@@ -943,7 +943,8 @@ fn ingest_response<B: MemoryBackend + ?Sized>(
         Ok(text) => (200, text),
         Err(crate::ingest_api::Refusal::BadArguments(message)) => {
             let code = message.split(':').next().unwrap_or("invalid_request").to_string();
-            (400, serde_json::json!({ "error": code, "message": message }).to_string())
+            let status = if crate::capture_ingest_api::refused_by_controls(&message) { 409 } else { 400 };
+            (status, serde_json::json!({ "error": code, "message": message }).to_string())
         }
         Err(crate::ingest_api::Refusal::Unavailable(code)) => {
             (503, serde_json::json!({ "error": code }).to_string())

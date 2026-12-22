@@ -3,7 +3,7 @@
 Runs anywhere the Rust workspace builds (no Mac needed). `shogun-context-watch run --replay` reads
 scripted screens on stdin in place of the macOS Accessibility sampler; everything after the read is
 the production path: the Rust capture session, the control file, the retry queue and the loopback
-`memory.ingest` sink. A second identity (a different agent) then reads the context back over MCP.
+`capture.ingest` sink. A second identity (a different agent) then reads the context back over MCP.
 No model is called.
 
 What it checks (the automated halves of manual Tests 1-3 and 6 in docs/context-capture.md):
@@ -13,7 +13,8 @@ What it checks (the automated halves of manual Tests 1-3 and 6 in docs/context-c
      Accessibility permission never reach the store, the reader, or the server log.
   6. A save that fails while the server is down is retried after the restart and not duplicated.
   Also: a second watcher on the same store is refused (it cannot reset a running one's controls),
-  and the user's exclusions file applies to a running watcher.
+  the user's exclusions file applies to a running watcher, and `capture.set_paused` or
+  `capture_exclusions.set` sent by another agent stop the watcher's writes at the store.
 
     cargo build --profile fast -p shogun-core --features daemon-server --bin shogun-api
     cargo build -p shogun-core --features desktop --bin shogun-context-watch
@@ -188,6 +189,17 @@ def run(server, store, port):
         results.append(check("T6 retried after restart", saved(o) and o["kind"] == "addition", o))
         o = watch.screen(**pending)
         results.append(check("T6 committed change not stored again", o["outcome"] == "unchanged", o))
+        # The store's own controls, set over MCP by another agent: the watcher's gates still pass.
+        agent = local.bridge.Bridge(f"http://127.0.0.1:{port}/mcp", store / "codex")
+        local.call(agent, "capture_exclusions.set", apps=[APP], websites=[])
+        o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " excluded at the store")
+        results.append(check("T3 app excluded over MCP is refused at the store", o["outcome"] == "refused", o))
+        (store / "principals" / "e2e" / "exclusions.json").unlink()
+        resume_at = int(time.time() * 1000) + 3_600_000
+        local.call(agent, "capture.set_paused", paused=True, resume_at_ms=resume_at)
+        o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " paused at the store")
+        results.append(check("T3 pause over MCP refuses the watcher at the store",
+                             o["outcome"] == "refused" and o["saved"] == 4, o))
         (store / "exclusions.json").write_text(json.dumps({"apps": [APP], "websites": []}))
         o = watch.screen(**brief, text=v1 + "\n" + CODENAME + " excluded")
         results.append(check("T3 app excluded by the user while running stores nothing",

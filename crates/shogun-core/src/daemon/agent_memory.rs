@@ -321,6 +321,74 @@ impl Db {
         })
     }
 
+    /// `capture.ingest`: one watcher read as a `capture` event, the rows
+    /// [`Self::ingest_capture_checkpoint`] / [`Self::ingest_capture_delta`] write (exact-content
+    /// dedup, local-rule extraction, sanitized by the append path), with a receipt in the same
+    /// transaction so a repeated key appends nothing. The key family is its own: a
+    /// `memory.ingest` that used the same key is a different receipt.
+    pub fn ingest_watched_capture(
+        &self,
+        request: &shogun_mcp::capture_ingest_api::CaptureIngest,
+    ) -> Result<shogun_mcp::capture_ingest_api::CaptureOutcome, String> {
+        use shogun_mcp::capture_ingest_api::{CaptureKind, CaptureOutcome};
+        let ctx = shogun_memory::actor::current_write();
+        let hash = format!("capture:v1:{}", receipt_hash(&request.idempotency_key));
+        let now = self.now_ms();
+        let content_hash = event_log::content_hash(&request.text);
+        let ev = NewEvent {
+            ts: now,
+            source: "capture",
+            kind: match request.kind {
+                CaptureKind::Checkpoint => "text",
+                CaptureKind::Delta => "text_delta",
+            },
+            app_bundle_id: Some(&request.bundle_id),
+            window_title: request.window_title.as_deref(),
+            content: &request.text,
+            content_hash: &content_hash,
+            dwell_ms: 0,
+            display_id: None,
+            window_bounds: None,
+        };
+        let outcome = self
+            .with_conn_mut("capture_ingest", |conn| -> Result<CaptureOutcome, rusqlite::Error> {
+                let own_transaction = conn.is_autocommit();
+                if own_transaction {
+                    conn.execute_batch("BEGIN IMMEDIATE")?;
+                }
+                let outcome = (|| -> Result<CaptureOutcome, rusqlite::Error> {
+                    let stored = read_receipt(conn, &hash, None)?.and_then(|ids| ids.first().copied());
+                    if let Some(event_id) = stored {
+                        return Ok(CaptureOutcome { event_id, deduplicated: false, replayed: true });
+                    }
+                    let (event_id, touched) = event_log::insert_or_touch_as(conn, &ev, &ctx)?;
+                    self.reconcile_hot_locked(conn, event_id);
+                    if !touched {
+                        let candidates = shogun_memory::extract::extract_untrusted(&request.text);
+                        if !candidates.is_empty() {
+                            let _ = shogun_memory::extract::persist_candidates_deduped(conn, event_id, &candidates, now, now);
+                        }
+                    }
+                    write_receipt(conn, &hash, &ctx, None, &[event_id], now)?;
+                    Ok(CaptureOutcome { event_id, deduplicated: touched, replayed: false })
+                })();
+                if own_transaction {
+                    match &outcome {
+                        Ok(_) => conn.execute_batch("COMMIT")?,
+                        Err(_) => {
+                            let _ = conn.execute_batch("ROLLBACK");
+                        }
+                    }
+                }
+                outcome
+            })
+            .map_err(|_| "ingest_unavailable".to_string())?;
+        if !outcome.replayed && !outcome.deduplicated {
+            super::maintenance::notify_state_changed();
+        }
+        Ok(outcome)
+    }
+
     /// `memory.recall`: see the module docs. `include_scratch` widens the call's read scope to
     /// the agents' scratch namespaces; it never narrows a scope a face already set.
     pub fn agent_recall(&self, request: &RecallRequest) -> Result<RecallOutcome, String> {
@@ -620,6 +688,77 @@ mod tests {
         assert!(replay.replayed);
         assert_eq!(replay.inserted, 0);
         assert_eq!(replay.event_ids, stored.event_ids);
+    }
+
+    #[test]
+    fn capture_ingest_obeys_the_users_capture_controls_and_replays_its_key() {
+        use crate::db_backend::DbBackend;
+        use shogun_mcp::backend::MemoryBackend as _;
+        use shogun_mcp::ingest_api::{serve, Refusal};
+        use shogun_mcp::memory_api::Tool;
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("shogun-capture-ingest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exclusions = dir.join("exclusions.json");
+        let db = Db::open_in_memory(Arc::new(|| 5_000)).unwrap();
+        let backend = DbBackend::new(db.clone())
+            .with_capture_control_path(dir.join("capture_control.json"))
+            .with_capture_exclusions_path(exclusions.clone());
+        let send = |bundle: &str, website: Option<&str>, kind: &str, text: &str, key: &str| {
+            serve(Tool::CaptureIngest, &serde_json::json!({
+                "bundle_id": bundle, "window_title": "Brief", "website": website, "kind": kind,
+                "text": text, "idempotency_key": key,
+            }), &backend)
+            .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap())
+        };
+        let refused = |result: Result<serde_json::Value, Refusal>, code: &str| {
+            assert!(matches!(&result, Err(Refusal::BadArguments(m)) if m.starts_with(code)), "{result:?}");
+        };
+        let rows = || {
+            db.with_conn("test", |c| {
+                let mut stmt = c.prepare("SELECT source, kind, app_bundle_id, content FROM event_log ORDER BY id")?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()
+            }).unwrap()
+        };
+        const APP: &str = "com.example.Notes";
+
+        let first = send(APP, None, "checkpoint", "Mercury draft", "k1").unwrap();
+        assert_eq!(first["usage"]["quantity"], 1);
+        send(APP, None, "delta", "Reviewer: Ken", "k2").unwrap();
+        // The first key again, after another capture: the receipt answers and nothing is added.
+        let replay = send(APP, None, "checkpoint", "Mercury draft", "k1").unwrap();
+        assert_eq!(replay["result"]["event_id"], first["result"]["event_id"]);
+        assert_eq!((replay["result"]["replayed"].clone(), replay["usage"]["quantity"].clone()), (true.into(), 0.into()));
+        let stored = rows();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0], ("capture".into(), "text".into(), APP.into(), "Mercury draft".into()));
+        assert_eq!(stored[1].1, "text_delta");
+
+        // Exclusions: the user's app and website, and a built-in one, then a damaged file.
+        backend.write(Tool::CaptureExclusionsSet, r#"{"apps":["com.example.Mail"],"websites":["private.example"]}"#).unwrap();
+        refused(send("com.example.Mail", None, "delta", "x", "k3"), "capture_excluded:");
+        refused(send("com.apple.Safari", Some("private.example"), "delta", "x", "k4"), "capture_excluded:");
+        refused(send("com.1password.1password", None, "delta", "x", "k5"), "capture_excluded:");
+        std::fs::write(&exclusions, "{damaged").unwrap();
+        refused(send(APP, None, "delta", "x", "k6"), "capture_excluded:");
+        std::fs::remove_file(&exclusions).unwrap();
+
+        // Paused by the API, then by a pause file nobody can read.
+        backend.write(Tool::CaptureSetPaused, r#"{"paused":true}"#).unwrap();
+        refused(send(APP, None, "delta", "x", "k7"), "capture_paused:");
+        std::fs::write(dir.join("capture_control.json"), "{damaged").unwrap();
+        refused(send(APP, None, "delta", "x", "k8"), "capture_paused:");
+        assert_eq!(rows().len(), 2, "a refusal stores nothing");
+
+        // No pause file configured: fail closed.
+        let bare = DbBackend::new(Db::open_in_memory(Arc::new(|| 5_000)).unwrap());
+        let body = serde_json::json!({"bundle_id": APP, "kind": "delta", "text": "x", "idempotency_key": "k"});
+        assert!(serve(Tool::CaptureIngest, &body, &bare).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

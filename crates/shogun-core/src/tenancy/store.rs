@@ -280,12 +280,23 @@ impl PrincipalStore {
             None => db,
         };
         self.live.fetch_add(1, Ordering::AcqRel);
+        let capture_dir = path.parent().map(std::path::Path::to_path_buf);
         Ok(OpenPrincipal {
             principal: principal.clone(),
             path,
-            backend: Arc::new(match &self.connectors {
-                Some(vault) => DbBackend::new(db.clone()).with_hosted_connectors(vault.clone(), principal.as_str()),
-                None => DbBackend::new(db.clone()),
+            backend: Arc::new({
+                let backend = match &self.connectors {
+                    Some(vault) => DbBackend::new(db.clone()).with_hosted_connectors(vault.clone(), principal.as_str()),
+                    None => DbBackend::new(db.clone()),
+                };
+                // The principal's capture controls live beside its store, so `capture.set_paused`,
+                // `capture_exclusions.*` and the `capture.ingest` gate agree on one file each.
+                match &capture_dir {
+                    Some(dir) => backend
+                        .with_capture_control_path(dir.join("capture_control.json"))
+                        .with_capture_exclusions_path(dir.join("exclusions.json")),
+                    None => backend,
+                }
             }),
             db,
             live: self.live.clone(),
