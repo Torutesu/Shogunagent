@@ -15,7 +15,7 @@ impl Db {
         let now = self.now_ms();
         let answer = with_read_scope(scope, || self.with_conn_reported("memory.processing_status", |conn| {
             let event: Option<(i64, String, String, i64)> = conn.query_row(
-                &format!("SELECT ts, source, namespace, COALESCE((SELECT MAX(arrival_seq) FROM dream_event_arrivals WHERE event_id = e.id), 0) FROM event_log e WHERE id = ?1 AND {}", current_read().predicate("e.")),
+                &format!("SELECT ts, source, namespace, COALESCE((SELECT MAX(arrival_seq) FROM dream_event_arrivals WHERE event_id = e.id), 0) FROM event_log e WHERE id = ?1 AND {}", current_read().event_predicate("e.")),
                 [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             ).optional().map_err(|_| "processing_unavailable".to_string())?;
             let Some((ts, source, namespace, arrival_seq)) = event else { return Ok(json!({"error":"not_found"})); };

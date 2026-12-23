@@ -13,10 +13,14 @@
 //! principal's `world` state (never scratch, never a write). The grant lives in the granting
 //! principal's own file; the multi-principal sidecar checks it before it opens the file for a
 //! cross-principal read.
+//!
+//! **Read limits** (V109). [`limit_reads`] cuts what an agent reads in the `world` down to the
+//! events of the writers it names. The face loads the limit once per call
+//! ([`crate::actor::with_read_limit`]); the event reads apply it in SQL.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::actor::{Actor, Namespace, SCRATCH_PREFIX};
+use crate::actor::{Actor, Namespace, ReadLimit, SCRATCH_PREFIX};
 
 /// What a scratch grant allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +71,15 @@ pub struct PrincipalGrant {
 
 /// The only Team scope: read the `world` namespace.
 pub const WORLD_READ: &str = "world_read";
+
+/// One agent's read limit as listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadLimitRow {
+    pub agent: String,
+    pub writers: Vec<String>,
+    pub set_by: String,
+    pub set_at: i64,
+}
 
 /// Why a grant was refused. Never carries a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -217,6 +230,59 @@ fn valid_principal(raw: &str) -> Result<&str, AclError> {
     }
 }
 
+/// Let `agent` read only its own events and those of `writers`. Replaces an earlier limit.
+pub fn limit_reads(conn: &Connection, agent: &Actor, writers: &[Actor], set_by: &Actor, now: i64) -> Result<(), AclError> {
+    if agent.kind() != "agent" {
+        return Err(AclError::GranteeNotAgent);
+    }
+    // One transaction: a limit half replaced would read as no limit at all.
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM read_limits WHERE agent = ?1", [agent.as_str()])?;
+    for writer in std::iter::once(agent).chain(writers) {
+        tx.execute(
+            "INSERT OR IGNORE INTO read_limits (agent, writer, set_by, set_at) VALUES (?1, ?2, ?3, ?4)",
+            params![agent.as_str(), writer.as_str(), set_by.as_str(), now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Lift `agent`'s limit: it reads the whole world again. `true` when it had one.
+pub fn lift_read_limit(conn: &Connection, agent: &Actor) -> Result<bool, AclError> {
+    Ok(conn.execute("DELETE FROM read_limits WHERE agent = ?1", [agent.as_str()])? > 0)
+}
+
+/// The limit `actor` reads under; `None` when it has none (or is not an agent).
+pub fn read_limit(conn: &Connection, actor: &Actor) -> Result<Option<ReadLimit>, AclError> {
+    if !is_restricted(actor) {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare_cached("SELECT writer FROM read_limits WHERE agent = ?1 ORDER BY writer")?;
+    let writers = stmt.query_map([actor.as_str()], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    if writers.is_empty() {
+        return Ok(None);
+    }
+    let writers = writers.iter().map(|w| Actor::parse(w).map_err(|_| AclError::Db)).collect::<Result<_, _>>()?;
+    Ok(Some(ReadLimit { writers }))
+}
+
+/// Every read limit, by agent.
+pub fn list_read_limits(conn: &Connection) -> Result<Vec<ReadLimitRow>, AclError> {
+    let mut stmt = conn.prepare("SELECT agent, writer, set_by, set_at FROM read_limits ORDER BY agent, writer")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out: Vec<ReadLimitRow> = Vec::new();
+    for (agent, writer, set_by, set_at) in rows {
+        match out.last_mut().filter(|last| last.agent == agent) {
+            Some(last) => last.writers.push(writer),
+            None => out.push(ReadLimitRow { agent, writers: vec![writer], set_by, set_at }),
+        }
+    }
+    Ok(out)
+}
+
 /// Let `grantee_principal` read this principal's world state (Team).
 pub fn grant_principal(conn: &Connection, grantee_principal: &str, granted_by: &Actor, now: i64) -> Result<(), AclError> {
     let grantee = valid_principal(grantee_principal)?;
@@ -301,6 +367,33 @@ mod tests {
             grant_scratch(&conn, &Actor::owner(), &b_ns, ScratchAccess::Read, &Actor::owner(), 3),
             Err(AclError::GranteeNotAgent)
         );
+    }
+
+    #[test]
+    fn a_read_limit_is_replaced_whole_and_cannot_be_widened_inside_a_call() {
+        use crate::actor::{is_limited, readable_writers, with_read_limit, ReadScope};
+        let conn = crate::open_in_memory().unwrap();
+        let (a, owner) = (agent("a"), Actor::owner());
+        assert_eq!(read_limit(&conn, &a).unwrap(), None);
+        limit_reads(&conn, &a, &[agent("b"), Actor::parse("connector:gmail").unwrap()], &owner, 1).unwrap();
+        limit_reads(&conn, &a, &[agent("c")], &owner, 2).unwrap();
+        let rows = list_read_limits(&conn).unwrap();
+        assert_eq!((rows.len(), rows[0].writers.clone()), (1, vec!["agent:a".to_string(), "agent:c".to_string()]));
+        limit_reads(&conn, &a, &[], &owner, 3).unwrap();
+        let own = read_limit(&conn, &a).unwrap().unwrap();
+        assert_eq!(own.writers, std::slice::from_ref(&a), "always its own");
+        assert_eq!(read_limit(&conn, &agent("b")).unwrap(), None);
+        assert_eq!(limit_reads(&conn, &owner, &[], &owner, 3), Err(AclError::GranteeNotAgent));
+
+        with_read_limit(Some(own), || {
+            let wider = ReadLimit { writers: vec![agent("a"), agent("b")] };
+            with_read_limit(Some(wider), || assert_eq!(readable_writers("e."), "e.actor IN ('agent:a')"));
+            with_read_limit(None, || assert!(is_limited()));
+            assert_eq!(ReadScope::WITH_SCRATCH.predicate(""), "0 = 1", "no writer, no row");
+            assert!(!ReadScope::WITH_SCRATCH.unrestricted() && !ReadScope::WITH_SCRATCH.allows("world"));
+        });
+        assert!(!is_limited());
+        assert!(lift_read_limit(&conn, &a).unwrap() && !lift_read_limit(&conn, &a).unwrap());
     }
 
     #[test]

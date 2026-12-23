@@ -80,6 +80,10 @@ pub fn slack_proposal(
     if value.get("kind").and_then(serde_json::Value::as_str) != Some("post_message") { return None; }
     let target = value.get("channel")?.as_str()?;
     if shogun_agents::permission::is_slack_conversation_id(target) { return None; }
+    // Resolving a channel by name reads who and where the user talks to, whoever recorded it.
+    if shogun_memory::actor::is_limited() {
+        return Some((403, serde_json::json!({ "error": "source_not_allowed", "message": "Pass the Slack conversation id: looking a channel up by name is not available under a read limit." }).to_string()));
+    }
     let text = match value.get("body") {
         None => "",
         Some(value) => match value.as_str() { Some(text) => text, None => return Some((400, r#"{"error":"bad_action_request"}"#.into())) },

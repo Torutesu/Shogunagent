@@ -10,6 +10,9 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
   server without keys to create or terminals to keep open.
 - `shogun connect claude-code --auto`: Claude Code hooks that add what the store holds about a prompt
   and save prompts and final answers locally. Opt-in.
+- `shogun access`: limit what a connected client reads to its own records, or to those of the clients
+  you name (`POST /v1/acl/limit`, `shogun acl limit`; schema V109, see docs/memory-api-mcp.md). No
+  limit is set by default.
 - `install.sh`, and release builds for macOS (arm64, x86_64) and for glibc 2.35 and later.
 - `memory.recall` reports deadlines and submission formats that a source says changed
   (`revisions`), marks evidence still stating the old value (`outdated`), and reports unexplained

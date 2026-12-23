@@ -37,6 +37,28 @@ fn parses_the_local_verbs_and_refuses_the_rest() {
 }
 
 #[test]
+fn access_names_one_client_and_what_it_may_read() {
+    assert_eq!(parse(&args("access")).unwrap(), Verb::Access(None));
+    assert_eq!(parse(&args("access cursor all")).unwrap(), Verb::Access(Some(("cursor", None))));
+    assert_eq!(parse(&args("access cursor own")).unwrap(), Verb::Access(Some(("cursor", Some(vec![])))));
+    assert_eq!(
+        parse(&args("access cursor codex,claude-code")).unwrap(),
+        Verb::Access(Some(("cursor", Some(vec!["codex", "claude-code"]))))
+    );
+    // A typo never becomes a wider or an empty limit, and the user's own command line has none.
+    for bad in ["access cursor", "access cursor codx", "access cursor codex,", "access cli own", "access cursor own all"] {
+        assert!(parse(&args(bad)).is_err(), "{bad}");
+    }
+    let lines = access_lines(&json!([
+        { "agent": "agent:cursor", "writers": ["agent:codex", "agent:cursor"] },
+        { "agent": "agent:codex", "writers": ["agent:codex"] },
+    ]));
+    assert!(lines.contains(&"cursor          reads what it saved, and what codex saved".to_string()), "{lines:?}");
+    assert!(lines.contains(&"codex           reads only what it saved".to_string()), "{lines:?}");
+    assert!(lines.contains(&"claude-code     reads everything".to_string()), "{lines:?}");
+}
+
+#[test]
 fn keys_are_private_kept_and_never_regenerated_over_a_store() {
     let dir = Dir::new("keys");
     let store = dir.store();
@@ -47,7 +69,7 @@ fn keys_are_private_kept_and_never_regenerated_over_a_store() {
     assert_eq!((mode(""), mode("db.key"), mode("codex.token")), (0o700, 0o600, 0o600));
     store.initialize().unwrap();
     assert_eq!(store.secret("db.key").unwrap(), key);
-    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), CLIENTS.len() + 1, "no partial files left");
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), CLIENTS.len() + 2, "no partial files left");
 
     std::fs::set_permissions(store.path("db.key"), std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(store.initialize().unwrap_err().contains("readable by you alone"));

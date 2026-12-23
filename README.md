@@ -45,7 +45,7 @@ shogun connect codex
 
 Then use any of it from the terminal: `shogun recall "Kestrel deadline"`.
 
-**Know before you connect.** The store is encrypted and stays on your machine, but what an agent reads from it goes to that agent's model provider, like anything else in its context. Every connected client can read the whole store. Back up `~/.shogunagent/db.key`: nothing else opens the store.
+**Know before you connect.** The store is encrypted and stays on your machine, but what an agent reads from it goes to that agent's model provider, like anything else in its context. A connected client reads the whole store until you limit it: `shogun access cursor own` leaves Cursor only what it saved, `shogun access cursor codex` adds what Codex saved, and `shogun access` lists the limits. The limit covers reads through ShogunAgent. It is not a sandbox: an agent that can run commands or read files as you can still reach the store. Back up `~/.shogunagent/db.key`: nothing else opens the store.
 
 ## What it can and cannot tell you
 

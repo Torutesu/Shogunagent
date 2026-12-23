@@ -112,10 +112,17 @@ pub fn knn_scored(
     query: &[f32],
     k: usize,
 ) -> Result<Vec<VectorHit>, rusqlite::Error> {
+    // Under a read limit the `k` places go to rows the agent may read.
+    let rows = if crate::actor::is_limited() {
+        let writers = crate::actor::readable_writers("");
+        format!("SELECT id FROM event_log WHERE {writers} AND id IN ({ACTIVE_EVENT_ROWS})")
+    } else {
+        ACTIVE_EVENT_ROWS.to_string()
+    };
     let mut stmt = conn.prepare(&format!(
         "SELECT rowid,distance FROM event_vec
           WHERE embedding MATCH ?1 AND k = ?2
-            AND rowid IN ({ACTIVE_EVENT_ROWS})
+            AND rowid IN ({rows})
           ORDER BY distance"
     ))?;
     let hits = stmt
@@ -148,12 +155,13 @@ pub fn knn_range_scored(
     to_ms: i64,
     k: usize,
 ) -> Result<Vec<VectorHit>, rusqlite::Error> {
+    let writers = crate::actor::readable_writers("");
     let mut stmt = conn.prepare(&format!(
         "SELECT rowid,distance FROM event_vec
          WHERE embedding MATCH ?1 AND k = ?2
            AND rowid IN (
                SELECT id FROM event_log INDEXED BY idx_event_log_ts
-               WHERE ts >= ?3 AND ts < ?4
+               WHERE ts >= ?3 AND ts < ?4 AND {writers}
                  AND id IN ({ACTIVE_EVENT_ROWS})
            )
          ORDER BY distance"

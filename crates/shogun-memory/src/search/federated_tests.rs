@@ -1820,3 +1820,61 @@ fn upper_bound_only_search_preserves_agent_scratch_visibility() {
         assert_eq!(result.hits.len(), expected.len());
     }
 }
+
+/// V109: under a read limit the visible rows are found among many newer hidden ones, in the
+/// lexical and the vector lane, and nothing else is returned: no hidden or writer-less event, and
+/// no note, whose table cannot be cut per event writer.
+#[test]
+fn a_read_limit_finds_the_readable_rows_and_no_others() {
+    use crate::actor::{with_call_scope, with_read_limit, with_read_scope, Actor, CallScope, ReadScope, WriteContext};
+    let mut conn = crate::open_in_memory().unwrap();
+    let context = |id: &str| WriteContext::world(Actor::agent(id).unwrap());
+    let scope = |id: &str| CallScope { write: context(id), read: ReadScope::WORLD_ONLY };
+    let vector = vec![0.0_f32; crate::embed::E5_SMALL_DIM];
+    with_call_scope(scope("cursor"), || {
+        crate::memory_notes::change(&mut conn, "save", None, None, Some("quarry vendor note"), 5).unwrap();
+    });
+    let write = |id: &str, ts: i64, text: &str| {
+        let row = with_call_scope(scope(id), || event(&conn, ts, text, &format!("limit-{ts}")));
+        crate::vector::upsert(&conn, row, &vector).unwrap();
+        row
+    };
+    let own = write("cursor", 10, "quarry vendor chosen by cursor");
+    let codex = write("codex", 11, "quarry vendor chosen by codex");
+    for ts in 0..150 {
+        write("claude-code", 20 + ts, &format!("quarry vendor hidden {ts}"));
+    }
+    let nobody = write("claude-code", 900, "quarry vendor from before writers were recorded");
+    conn.execute("UPDATE event_log SET actor = NULL WHERE id = ?1", [nobody]).unwrap();
+
+    let owner = Actor::owner();
+    let cursor = Actor::agent("cursor").unwrap();
+    crate::acl::limit_reads(&conn, &cursor, &[Actor::agent("codex").unwrap()], &owner, 1).unwrap();
+    let search = |options: &FederatedSearchOptions| {
+        let limit = crate::acl::read_limit(&conn, &cursor).unwrap();
+        with_call_scope(scope("cursor"), || {
+            // `include_scratch` on the call must not shed the limit either.
+            with_read_limit(limit, || with_read_scope(ReadScope::WITH_SCRATCH, || {
+                search_federated(&conn, "quarry vendor", Some(&vector), 1_000, options, 10).unwrap()
+            }))
+        })
+    };
+    for options in [
+        FederatedSearchOptions::default(),
+        FederatedSearchOptions { to_ts: Some(1_000), abstain_below_floor: true, ..Default::default() },
+    ] {
+        let result = search(&options);
+        let mut ids: Vec<_> = result.raw_event_ranks.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [own, codex]);
+        assert_eq!(result.hits.len(), 2, "{:?}", result.hits);
+        assert!(result.hits.iter().all(|hit| hit.source_kind == FederatedSourceKind::Event));
+    }
+    let ids = with_read_limit(crate::acl::read_limit(&conn, &cursor).unwrap(), || {
+        crate::event_log::out_of_scope_ids(&conn, &[own, codex, nobody], ReadScope::WITH_SCRATCH).unwrap()
+    });
+    assert_eq!(ids.into_iter().collect::<Vec<_>>(), [nobody], "a row without a writer is not readable");
+
+    assert!(crate::acl::lift_read_limit(&conn, &cursor).unwrap());
+    assert!(search(&FederatedSearchOptions::default()).hits.len() > 2, "lifted: everything again");
+}

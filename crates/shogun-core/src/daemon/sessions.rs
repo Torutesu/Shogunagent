@@ -170,7 +170,7 @@ impl Db {
                 "SELECT id, ts, source, app_bundle_id, window_title, substr(content, 1, ?2),
                         length(content)
                  FROM event_log WHERE id = ?1 AND {}",
-                shogun_memory::actor::current_read().predicate("")
+                shogun_memory::actor::current_read().event_predicate("")
             ))?;
             let (mut events, mut missing, mut withheld) = (Vec::new(), Vec::new(), Vec::new());
             for &id in ids {
@@ -229,7 +229,7 @@ impl Db {
                        AND (?3 IS NULL OR instr(lower(coalesce(app_bundle_id, '')), lower(?3)) > 0)
                      ORDER BY ts, id LIMIT ?5",
                     capture_sources_sql(),
-                    shogun_memory::actor::current_read().predicate("")
+                    shogun_memory::actor::current_read().event_predicate("")
                 ))?;
                 let rows = stmt.query_map(
                     params![from_ms, to_ms, app, SESSION_TEXT_CHARS as i64, SESSION_ROW_CAP as i64 + 1],

@@ -7,6 +7,7 @@
 //! | `GET  /v1/approvals/{id}` + token header | the gateway (signed decision token) |
 //! | `POST /v1/approvals/{id}/decide`       | the gateway (token) or the operator (admin bearer) |
 //! | `POST /v1/acl/grant`, `/v1/acl/revoke` | the operator (admin bearer)           |
+//! | `POST /v1/acl/limit`                   | the operator (admin bearer)           |
 //! | `GET  /v1/teams`, `POST /v1/teams`     | the operator (admin bearer), multi-principal only |
 //! | `DELETE /v1/principals/{id}`           | the operator (admin bearer), multi-principal only (E39) |
 //!
@@ -209,7 +210,7 @@ pub(super) fn admin_route(state: &AppState, req: &Incoming<'_>) -> Option<(u16, 
             Ok(id) if id > 0 => summary_by_token(state, req, id),
             _ => error(404, "not_found", "No such approval."),
         }),
-        (Method::Post, ["v1", "acl", op @ ("grant" | "revoke")]) => Some(acl_change(state, req, *op == "grant")),
+        (Method::Post, ["v1", "acl", op @ ("grant" | "revoke" | "limit")]) => Some(acl_change(state, req, op)),
         (_, ["v1", "teams"]) => Some(teams(state, req)),
         _ => None,
     }
@@ -493,15 +494,19 @@ fn execute_approved(
     outcome
 }
 
-fn acl_change(state: &AppState, req: &Incoming<'_>, grant: bool) -> (u16, String) {
+fn acl_change(state: &AppState, req: &Incoming<'_>, op: &str) -> (u16, String) {
     if !state.admin_ok(req.bearer) {
-        return state.not_admin(req.bearer, "Granting or revoking access");
+        return state.not_admin(req.bearer, "Changing who may read what");
     }
     let body: Value = match req.body.map(serde_json::from_str::<Value>) {
         Some(Ok(body)) if body.is_object() => body,
         _ => return error(400, "invalid_json", "The body must be a JSON object, for example {\"grantee\":\"agent:b\",\"agent\":\"a\",\"access\":\"read\"}."),
     };
-    let operation = match crate::governance_api::acl_change(&body, grant) {
+    let parsed = match op {
+        "limit" => crate::governance_api::acl_limit(&body),
+        _ => crate::governance_api::acl_change(&body, op == "grant"),
+    };
+    let operation = match parsed {
         Ok(operation) => operation,
         Err(message) => {
             let code = message.split(':').next().unwrap_or("invalid_request").to_string();
@@ -534,7 +539,11 @@ fn acl_change(state: &AppState, req: &Incoming<'_>, grant: bool) -> (u16, String
         .as_str()
         .and_then(|raw| shogun_memory::actor::Actor::parse(raw).ok())
         .map_or_else(|| "human:admin".to_string(), |a| a.as_str().to_string());
-    let route = if grant { "acl.grant" } else { "acl.revoke" };
+    let route = match op {
+        "limit" => "acl.limit",
+        "grant" => "acl.grant",
+        _ => "acl.revoke",
+    };
     let answer = match backend.acl(&operation, &by) {
         Ok(value) => (200, value.to_string()),
         Err(code) if code.starts_with("invalid_") || code == "own_namespace" => error(400, &code, "The grant names an invalid agent, namespace or principal."),

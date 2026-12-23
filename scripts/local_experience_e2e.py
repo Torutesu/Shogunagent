@@ -70,6 +70,7 @@ def main():
         try:
             demo(home, tmp)
             clients(home)
+            access(home)
             automatic(home)
         finally:
             home.run("stop")
@@ -130,6 +131,37 @@ def clients(home):
     check("connect keeps the user's other servers", set(json.loads(config.read_text())["mcpServers"]) == {"other", "shogunagent"})
     home.run("disconnect", "cursor")
     check("disconnect puts the settings back", json.loads(config.read_text()) == before)
+
+
+def access(home):
+    def ask(client, tool, arguments):
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+        return home.run("mcp", "--client", client, stdin=json.dumps(call) + "\n").stdout
+
+    def save(client, text):
+        return ask(client, "memory.ingest", {"source": "t", "actor": client, "idempotency_key": text, "events": [{"content": text}]})
+
+    save("codex", "The Heron budget is 40 units.")
+    save("claude-code", "The Heron reviewer is Tamsin.")
+    save("cursor", "The Heron slides are drafted.")
+    heron = {"query": "Heron"}
+    check("a connected client reads everything by default", "Tamsin" in ask("cursor", "memory.recall", heron))
+    done = home.run("access", "cursor", "codex")
+    check("access shows what each client reads", "cursor          reads what it saved, and what codex saved" in done.stdout
+          and "codex           reads everything" in done.stdout, done.stdout + done.stderr)
+    limited = ask("cursor", "memory.recall", heron)
+    check("a limited client reads the named writer and itself only",
+          "40 units" in limited and "drafted" in limited and "Tamsin" not in limited, limited)
+    check("tools that mix writers are refused", "source_not_allowed" in ask("cursor", "state.commitments.list", {}))
+    home.run("access", "cursor", "own")
+    home.run("stop")
+    own = ask("cursor", "memory.search", heron)
+    check("the limit survives a restart", "drafted" in own and "40 units" not in own and "Tamsin" not in own, own)
+    check("other clients are not affected", "Tamsin" in ask("codex", "memory.recall", heron))
+    home.run("access", "cursor", "all")
+    check("lifting it restores everything", "Tamsin" in ask("cursor", "memory.recall", heron))
+    wrong = home.run("access", "cursor", "codx")
+    check("a typo changes nothing and says so", wrong.returncode == 2 and "unknown client" in wrong.stderr, wrong.stderr)
 
 
 def automatic(home):

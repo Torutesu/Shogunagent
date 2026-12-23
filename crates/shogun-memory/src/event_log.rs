@@ -216,6 +216,9 @@ pub fn insert_or_touch_with_thread_as(
 ) -> Result<(i64, bool), rusqlite::Error> {
     let (content, hash) = prepare_body(ev);
     let namespace = ctx.namespace_sql();
+    // An agent under a read limit dedups against the rows it may read. Touching another writer's
+    // row would leave its own save unreadable to it, and tell it that the text exists.
+    let writers = crate::actor::readable_writers("");
     // A source that knows its own conversation id dedups **within that conversation**. Scoping
     // only by (content_hash, source) collapses two different threads that happen to carry the
     // same text — routine for automated mail ("Your build passed") — into one row, and the
@@ -226,9 +229,9 @@ pub fn insert_or_touch_with_thread_as(
     if let Some(thread_key) = native_key.as_deref() {
         let existing: Option<i64> = conn
             .query_row(
-                "SELECT id FROM event_log
-                 WHERE content_hash = ?1 AND source = ?2 AND thread_key = ?3 AND namespace = ?4
-                 ORDER BY id DESC LIMIT 1",
+                &format!("SELECT id FROM event_log
+                 WHERE content_hash = ?1 AND source = ?2 AND thread_key = ?3 AND namespace = ?4 AND {writers}
+                 ORDER BY id DESC LIMIT 1"),
                 params![hash.as_ref(), ev.source, thread_key, namespace],
                 |r| r.get(0),
             )
@@ -246,18 +249,18 @@ pub fn insert_or_touch_with_thread_as(
     }
     let existing: Option<i64> = if APP_SCOPED_SOURCES.contains(&ev.source) {
         conn.query_row(
-            "SELECT id FROM event_log
-             WHERE content_hash = ?1 AND source = ?2 AND app_bundle_id IS ?3 AND namespace = ?4
-             ORDER BY id DESC LIMIT 1",
+            &format!("SELECT id FROM event_log
+             WHERE content_hash = ?1 AND source = ?2 AND app_bundle_id IS ?3 AND namespace = ?4 AND {writers}
+             ORDER BY id DESC LIMIT 1"),
             params![hash.as_ref(), ev.source, ev.app_bundle_id, namespace],
             |r| r.get(0),
         )
         .ok()
     } else {
         conn.query_row(
-            "SELECT id FROM event_log
-             WHERE content_hash = ?1 AND source = ?2 AND namespace = ?3
-             ORDER BY id DESC LIMIT 1",
+            &format!("SELECT id FROM event_log
+             WHERE content_hash = ?1 AND source = ?2 AND namespace = ?3 AND {writers}
+             ORDER BY id DESC LIMIT 1"),
             params![hash.as_ref(), ev.source, namespace],
             |r| r.get(0),
         )
@@ -326,8 +329,8 @@ pub fn out_of_scope_ids(
     for chunk in ids.chunks(500) {
         let marks = vec!["?"; chunk.len()].join(",");
         let mut stmt = conn.prepare(&format!(
-            "SELECT id FROM event_log WHERE id IN ({marks}) AND NOT ({})",
-            scope.predicate("")
+            "SELECT id FROM event_log WHERE id IN ({marks}) AND ({}) IS NOT TRUE",
+            scope.event_predicate("")
         ))?;
         let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| row.get::<_, i64>(0))?;
         for id in rows {

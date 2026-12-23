@@ -389,7 +389,7 @@ fn stated_json(v: &StatedValue) -> Value {
 
 /// The `memory.recall` envelope: facts, hedged facts, evidence, and a free `usage`.
 pub fn render_recall(request: &RecallRequest, outcome: &RecallOutcome, latency_ms: u64) -> String {
-    json!({
+    let mut answer = json!({
         "tool": Tool::MemoryRecall.wire_name(),
         "result": {
             "items": outcome.items.iter().map(|item| json!({
@@ -433,8 +433,12 @@ pub fn render_recall(request: &RecallRequest, outcome: &RecallOutcome, latency_m
         "usage": { "unit": "read", "quantity": 1, "cost_micro_usd": 0 },
         "latency_ms": latency_ms,
         "next_action": if outcome.truncated { Value::String("narrow_query".into()) } else { Value::Null },
-    })
-    .to_string()
+    });
+    // An empty `items` under a read limit (V109) means "not yours to read", not "there is none".
+    if shogun_memory::actor::is_limited() {
+        answer["result"]["read_limited"] = Value::Bool(true);
+    }
+    answer.to_string()
 }
 
 /// Why a call did not produce an envelope.

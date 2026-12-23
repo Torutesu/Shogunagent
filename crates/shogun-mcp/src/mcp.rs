@@ -47,7 +47,7 @@ use crate::live_tokens::LiveTokens;
 use crate::memory_api::TokenRegistry;
 use crate::memory_readiness::{tool_needs_store, MemoryUnavailable};
 pub use crate::source_policy::SOURCE_NOT_ALLOWED_CODE;
-use crate::source_policy::{SensitiveSources, SOURCE_NOT_ALLOWED, SOURCE_NOT_ALLOWED_MESSAGE};
+use crate::source_policy::{SensitiveSources, SOURCE_NOT_ALLOWED};
 use crate::plan_source::PlanLock;
 use crate::rest;
 use crate::toolsets::Toolsets;
@@ -763,7 +763,7 @@ impl<B: MemoryBackend> McpServer<B> {
             return error_with_data(
                 id,
                 SOURCE_NOT_ALLOWED_CODE,
-                &format!("{SOURCE_NOT_ALLOWED}: {SOURCE_NOT_ALLOWED_MESSAGE}"),
+                &format!("{SOURCE_NOT_ALLOWED}: {}", crate::source_policy::refusal_message()),
                 Some(json!({ "reason": SOURCE_NOT_ALLOWED })),
             );
         }

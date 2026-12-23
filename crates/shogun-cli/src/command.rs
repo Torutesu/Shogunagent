@@ -34,6 +34,8 @@ pub enum AclCommand {
     Grant { body: String },
     /// `acl revoke <json>` (operator).
     Revoke { body: String },
+    /// `acl limit <json>` (operator): whose events an agent may read.
+    Limit { body: String },
     /// `acl teams` (operator, multi-principal).
     Teams,
     /// `acl team <json>` define a team (operator, multi-principal).
@@ -754,7 +756,7 @@ impl Command {
             Command::Approvals(ApprovalsCommand::Decide { .. })
             | Command::AuditExport { .. }
             | Command::AuditVerify { .. }
-            | Command::Acl(AclCommand::Grant { .. } | AclCommand::Revoke { .. } | AclCommand::Teams | AclCommand::SetTeam { .. }) => {
+            | Command::Acl(AclCommand::Grant { .. } | AclCommand::Revoke { .. } | AclCommand::Limit { .. } | AclCommand::Teams | AclCommand::SetTeam { .. }) => {
                 return None
             }
             Command::People(ListOrGet::List) => Tool::StatePeopleList,
@@ -970,6 +972,9 @@ LOCAL SERVER (your own encrypted store in ~/.shogunagent; no account, no model c
     connect <client>          Connect claude-code, codex, cursor or claude-desktop [--print];
                               claude-code --auto also saves and recalls on every prompt
     disconnect <client>       Undo connect; the store is kept
+    access [<client> own|all|<client>,…]
+                              Show or set whose records a client reads: only its own, everything,
+                              or its own and those of the clients named
     mcp [--client <name>]     The stdio MCP server a connected client runs
 
 COMMANDS:
@@ -1007,6 +1012,8 @@ COMMANDS:
     acl grant|revoke <json>   Change a grant as the operator (SHOGUN_ADMIN_TOKEN), e.g.
                               {\"grantee\":\"agent:b\",\"agent\":\"a\",\"access\":\"read\"} or
                               {\"kind\":\"principal\",\"grantee_principal\":\"bob\",\"principal\":\"alice\"}
+    acl limit <json>          Whose events an agent may read (operator); its own are always included,
+                              \"all\" lifts the limit: {\"agent\":\"b\",\"writers\":[\"a\"]}
     acl teams | acl team <json>
                               List or define teams (operator, multi-principal):
                               {\"tenant\":\"acme\",\"team\":\"ops\",\"members\":[\"alice\",\"bob\"]}
