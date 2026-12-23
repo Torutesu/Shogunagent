@@ -1,10 +1,63 @@
 # ShogunAgent
 
-**The state layer for AI agents:** shared people, projects, commitments and open work, with source evidence and approval controls.
+**Your agents share one memory of your work, and know when it is out of date.**
 
-ShogunAgent lets multiple agents use the same encrypted work history and reviewed state through REST, MCP and CLI interfaces. Save a conversation or task update, retrieve its sources, and—after configuring processing—track what changed and what still needs attention. Consequential external actions require human approval.
+Tell Claude Code that the deadline moved. Tomorrow, ask Codex. It can answer, and show you the sentence that changed it.
 
-[Quickstart](#quickstart-save-and-recall-a-source) · [Connect an agent](docs/local-agent-setup.md) · [State walkthrough](docs/local-state-walkthrough.md) · [API reference](docs/api/core-tools.md) · [Releases](https://github.com/Torutesu/Shogunagent/releases) · [日本語](README.ja.md)
+![shogun demo: the newest document says June 18, ShogunAgent answers June 24 and quotes the mail that changed it](docs/diagrams/demo.svg)
+
+Taking the newest document gets this wrong, because someone opened the old brief again on Wednesday. ShogunAgent keeps what each source said, sees that Tuesday's mail *changed* it, and answers with the source.
+
+- **One store for every agent.** Claude Code, Codex, Cursor and Claude Desktop read and write the same encrypted file on your machine.
+- **Says where it got it.** Every answer has the event and the quote. When sources disagree and nothing explains why, it says so instead of guessing.
+- **Cannot act behind your back.** Sending, posting and paying wait for your approval, whichever agent asks.
+- **Local.** No account, no telemetry, and no model call unless you set one up. Apache-2.0.
+
+## Try it
+
+<a id="build-from-source"></a>
+
+```sh
+git clone https://github.com/Torutesu/Shogunagent.git && cd Shogunagent
+cargo build --release --locked -p shogun-core -p shogun-cli \
+  --features shogun-core/daemon-server --bin shogun-api --bin shogun
+./target/release/shogun demo
+```
+
+The build needs Rust, a C/C++ toolchain and a few GB of disk (on Linux also `clang` and `pkg-config`). The demo uses synthetic text in a throwaway store, takes about a second and deletes it.
+
+> From release v0.3.0, which is **not published yet**, no build is needed on macOS or Linux:
+> `curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh`
+
+## Connect your agents
+
+```sh
+shogun connect claude-code --auto
+shogun connect codex
+```
+
+`connect` starts your local server, creates your store in `~/.shogunagent` and adds ShogunAgent to the client. Also: `cursor`, `claude-desktop`. `shogun disconnect <client>` undoes it.
+
+| | What happens |
+|---|---|
+| `connect <client>` | The agent gets tools to look things up and to save what it learned. It decides when. |
+| `connect claude-code --auto` | Nothing to remember to ask for. Every prompt gets what the store holds about it, and a new session starts from the last answer in that folder. Your prompts and Claude's final answers are saved to the local store. |
+
+Then use any of it from the terminal: `shogun recall "Kestrel deadline"`.
+
+**Know before you connect.** The store is encrypted and stays on your machine, but what an agent reads from it goes to that agent's model provider, like anything else in its context. Every connected client can read the whole store. Back up `~/.shogunagent/db.key`: nothing else opens the store.
+
+## What it can and cannot tell you
+
+| Sources say | You get |
+|---|---|
+| "The deadline moved from June 18 to June 24" | June 24, and June 18 marked outdated however late it turns up again |
+| Two dates, no explanation | A conflict, with both sources |
+| "Can we move it to June 24?" | No change: a question is not a decision |
+
+Today this covers deadlines and submission formats, in English and Japanese, by fixed rules ([exact rules and limits](docs/context-capture.md#which-value-stands-supersession)). Everything else is found by search and returned as dated evidence. People, projects and commitments as reviewed state need the [processing step](docs/memory-processing.md), which does call a model.
+
+[Client setup by hand](docs/local-agent-setup.md) · [API reference](docs/api/core-tools.md) · [Server by hand](docs/manual-setup.md) · [Releases](https://github.com/Torutesu/Shogunagent/releases) · [日本語](README.ja.md)
 
 ## What is available
 
@@ -12,7 +65,7 @@ Availability checked on **28 October 2026**. This is a local developer preview; 
 
 | Path | Available now | Start here |
 |---|---|---|
-| Source build | Rust engine on Linux and macOS; latest onboarding scripts live in this checkout | [Quickstart below](#quickstart-save-and-recall-a-source) |
+| Source build | Rust engine on Linux and macOS; latest onboarding scripts live in this checkout | [Try it](#try-it) |
 | Linux binaries | `v0.1.0` archives and SHA-256 files for x86_64 and ARM64; require **glibc 2.39+** | [Download the release](https://github.com/Torutesu/Shogunagent/releases/tag/v0.1.0); verify its checksum before extracting |
 | Container | Public `ghcr.io/torutesu/shogunagent:v0.1.0`, Linux AMD64 and ARM64; anonymous access verified | `docker pull ghcr.io/torutesu/shogunagent:v0.1.0`, then [deployment configuration](deploy/README.md) |
 | CLI and SDK packages | Code is available; npm `shogunagent`, npm `@shogunagent/sdk` and PyPI `shogunagent` are **not published** | Use the source guides linked below; `npx`/`pip` are not the current install path |
@@ -20,100 +73,9 @@ Availability checked on **28 October 2026**. This is a local developer preview; 
 
 The release is pinned to an older source revision than current `main`; newer bridge and walkthrough scripts require a checkout. There are no published macOS or Windows binaries. macOS users can build from source; Windows setup is not covered here. The separate [ShogunAI Mac app](docs/MIGRATION.md) provides device capture; this server does not capture your screen or meetings.
 
-## Quickstart: save and recall a source
+## Other ways to connect
 
-[Two-client setup and optional macOS selection preview](docs/local-context.md)
-
-This local example uses **synthetic text, no model calls and no hosted account**. It proves authenticated storage and retrieval. It does not automatically extract the rich people/project/commitment state shown in the website illustrations.
-
-Prerequisites: Git, Rust stable, a native C/C++ toolchain, Python 3 and curl. Linux builds also need `clang` and `pkg-config`; macOS needs its command-line developer tools. Allow several GB of disk space for compilation. Node/pnpm are not needed for this Rust/REST example.
-
-### 1. Build the server
-
-```sh
-git clone https://github.com/Torutesu/Shogunagent.git
-cd Shogunagent
-cargo build --release --locked -p shogun-core \
-  --features daemon-server --bin shogun-api --bin shogun-mcp
-```
-
-If `CARGO_TARGET_DIR` is set, use its `release` directory instead of `./target/release` below. With a verified Linux archive, you can use its extracted `shogun-api` executable instead; keep a checkout for the documentation and client bridge.
-
-### 2. Create private evaluation keys
-
-Run once from the repository root. This refuses an existing `.shogun-demo` directory and never replaces existing keys. The directory is excluded from Git.
-
-```sh
-(
-  set -eu
-  umask 077
-  mkdir .shogun-demo
-  python3 - <<'PY'
-import os, secrets
-for name, size in [('db.key', 32), ('api.token', 24)]:
-    fd = os.open('.shogun-demo/' + name,
-                 os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as out:
-        out.write(secrets.token_hex(size) + '\n')
-PY
-)
-```
-
-Keep both files private. The database key is needed to reopen the encrypted store; replacing it does not reset or unlock an existing store. Do not paste keys or tokens into client configuration, chat, logs or Git.
-
-### 3. Start the local server
-
-```sh
-(
-  set -eu
-  export SHOGUN_DB_KEY_DEMO="$(cat .shogun-demo/db.key)"
-  export SHOGUN_PRINCIPAL_TOKENS="demo:$(cat .shogun-demo/api.token):website-demo"
-  export SHOGUN_API_PORT=7464
-  ./target/release/shogun-api \
-    --multi "$PWD/.shogun-demo/principals" --key-provider env
-)
-```
-
-Leave this terminal running. The API listens on `127.0.0.1:7464`; it is not a graphical dashboard. Multi-principal mode provisions the encrypted `demo` store on first authenticated access. The environment key provider is for evaluation; production key providers and networking are covered in the [deployment guide](deploy/README.md).
-
-### 4. Save a detail, then recall it
-
-In a **second terminal**, enter the same repository directory and run:
-
-```sh
-(
-  set -eu
-  SHOGUN_DEMO_TOKEN="$(cat .shogun-demo/api.token)"
-  curl --fail-with-body --silent --show-error \
-    http://127.0.0.1:7464/v1/memory/ingest \
-    -H "Authorization: Bearer $SHOGUN_DEMO_TOKEN" \
-    -H 'Content-Type: application/json' \
-    --data '{"source":"website-demo","actor":"agent:website-demo","thread_key":"kestrel-demo","idempotency_key":"kestrel-demo-v1","events":[{"content":"The Kestrel demo codeword is violet."}]}'
-  printf '\n'
-  curl --fail-with-body --silent --show-error \
-    http://127.0.0.1:7464/v1/memory/recall \
-    -H "Authorization: Bearer $SHOGUN_DEMO_TOKEN" \
-    -H 'Content-Type: application/json' \
-    --data '{"query":"Kestrel","budget_tokens":1000}'
-  printf '\n'
-)
-```
-
-**Success:** ingestion reports one inserted event, and recall's source evidence contains “The Kestrel demo codeword is violet.” Repeating the same ingestion returns a replay without inserting another event. Empty typed-state `items` at this stage are expected: searchable source history and reviewed state are different outputs.
-
-Stop the server with Ctrl+C. Restart with step 3 and the same key files to keep using the stored data; do not repeat key initialization.
-
-| If you see… | Check… |
-|---|---|
-| Connection refused | The server is running in the first terminal and the port matches |
-| Port already in use | Stop the conflicting process or choose another `SHOGUN_API_PORT` and update the URLs |
-| HTTP 401 | Use the private token file that configured this server |
-| `.shogun-demo` already exists | Reuse it with its original keys, or choose a separate evaluation directory throughout |
-| Sources appear but no people/projects | Configure processing; do not treat a successful ingest as completed extraction |
-
-## Connect your coding agent
-
-With the quickstart server running, check MCP without making a model call:
+With a [server started by hand](docs/manual-setup.md), check MCP without making a model call:
 
 ```sh
 python3 scripts/mcp-local-bridge.py \

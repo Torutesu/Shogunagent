@@ -1,10 +1,61 @@
 # ShogunAgent
 
-**AI エージェントのための状態レイヤー**：人、プロジェクト、約束、未完了の仕事を、根拠となる出典と承認の仕組みとともに共有します。
+**すべてのエージェントが、あなたの仕事の記憶を共有します。その記憶が古くなったことにも気づきます。**
 
-ShogunAgent は、複数のエージェントが同じ暗号化された作業履歴とレビュー済みの状態を、REST、MCP、CLI から使えるようにします。会話やタスクの更新を保存し、その出典を取り出せます。処理を設定すれば、何が変わり、何がまだ残っているかも追えます。結果を伴う外部への行動には、人間の承認が必要です。
+Claude Code に「締切が変わった」と伝えておけば、翌日は Codex に聞いても答えられます。変更を告げた一文も見せます。
 
-[クイックスタート](#クイックスタート出典を保存して取り出す) · [エージェントをつなぐ](docs/local-agent-setup.md) · [状態のウォークスルー](docs/local-state-walkthrough.md) · [API リファレンス](docs/api/core-tools.md) · [リリース](https://github.com/Torutesu/Shogunagent/releases) · [English](README.md)
+![shogun demo：いちばん新しい文書は 6 月 18 日と言い、ShogunAgent は変更を告げたメールを引用して 6 月 24 日と答える](docs/diagrams/demo.svg)
+
+いちばん新しい文書を選ぶ方法は、この例では間違えます。水曜日に誰かが古い概要書を開き直したからです。ShogunAgent は出典ごとの内容を保ち、火曜日のメールがそれを*変更した*と見分け、出典を添えて答えます。
+
+- **全エージェントで 1 つのストア。** Claude Code、Codex、Cursor、Claude Desktop が、手元の同じ暗号化ファイルを読み書きします。
+- **出典を示す。** どの答えにも記録と引用が付きます。出典が食い違い、理由が書かれていなければ、推測せずにそう伝えます。
+- **勝手に行動しない。** 送信、投稿、支払いは、どのエージェントが頼んでも、あなたの承認を待ちます。
+- **ローカル。** アカウント不要、テレメトリなし。設定しない限り、モデルも呼びません。Apache-2.0。
+
+## 試す
+
+```sh
+git clone https://github.com/Torutesu/Shogunagent.git && cd Shogunagent
+cargo build --release --locked -p shogun-core -p shogun-cli \
+  --features shogun-core/daemon-server --bin shogun-api --bin shogun
+./target/release/shogun demo
+```
+
+ビルドには Rust、C/C++ ツールチェーン、数 GB のディスクが必要です（Linux では `clang` と `pkg-config` も）。デモは合成したテキストを使い捨てのストアに入れ、1 秒ほどで終わって削除します。
+
+> リリース v0.3.0（**まだ公開していません**）からは、macOS でも Linux でもビルドが要らなくなります：
+> `curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh`
+
+## エージェントをつなぐ
+
+```sh
+shogun connect claude-code --auto
+shogun connect codex
+```
+
+`connect` は、ローカルサーバーを起動し、`~/.shogunagent` にストアを作り、クライアントに ShogunAgent を追加します。`cursor` と `claude-desktop` にも対応しています。`shogun disconnect <client>` で元に戻せます。
+
+| | 起きること |
+|---|---|
+| `connect <client>` | エージェントが、調べる道具と、学んだことを保存する道具を得ます。使うかどうかはエージェントが決めます。 |
+| `connect claude-code --auto` | 頼む必要がありません。プロンプトのたびに、ストアにある関連情報が渡ります。新しいセッションは、そのフォルダでの最後の答えから始まります。あなたのプロンプトと Claude の最終回答は、ローカルのストアに保存されます。 |
+
+ターミナルからも使えます：`shogun recall "Kestrel deadline"`。
+
+**つなぐ前に知っておくこと。** ストアは暗号化され、手元から出ません。ただし、エージェントがそこから読んだ内容は、ほかの文脈と同じように、そのエージェントのモデル提供元へ送られます。つないだクライアントは、ストア全体を読めます。`~/.shogunagent/db.key` は必ずバックアップしてください。ほかの方法でストアを開くことはできません。
+
+## 答えられること、答えられないこと
+
+| 出典の内容 | 返るもの |
+|---|---|
+| 「提出期限は 6 月 18 日から 6 月 24 日に変更された」 | 6 月 24 日。6 月 18 日は、後からまた出てきても「古い」と示す |
+| 日付が 2 つあり、説明がない | 矛盾。両方の出典を付ける |
+| 「6 月 24 日に変更できますか？」 | 変更なし。質問は決定ではない |
+
+いま対応しているのは、締切と提出形式です。日本語と英語を、固定のルールで読み取ります（[正確なルールと制限](docs/context-capture.md#which-value-stands-supersession)）。それ以外は検索で見つけ、日付つきの根拠として返します。人、プロジェクト、約束をレビュー済みの状態として使うには、モデルを呼ぶ[処理の手順](docs/memory-processing.md)が必要です。
+
+[手動のクライアント設定](docs/local-agent-setup.md) · [API リファレンス](docs/api/core-tools.md) · [サーバーを手動で動かす](docs/manual-setup.ja.md) · [リリース](https://github.com/Torutesu/Shogunagent/releases) · [English](README.md)
 
 ## 現在使えるもの
 
@@ -12,102 +63,13 @@ ShogunAgent は、複数のエージェントが同じ暗号化された作業�
 
 | 経路 | いま使えるもの | 始め方 |
 |---|---|---|
-| ソースからのビルド | Linux と macOS の Rust エンジン。最新の導入スクリプトはこのリポジトリにある | [下のクイックスタート](#クイックスタート出典を保存して取り出す) |
+| ソースからのビルド | Linux と macOS の Rust エンジン。最新の導入スクリプトはこのリポジトリにある | [試す](#試す) |
 | Linux バイナリ | x86_64 と ARM64 の `v0.1.0` アーカイブと SHA-256 ファイル。**glibc 2.39 以上**が必要 | [リリースをダウンロード](https://github.com/Torutesu/Shogunagent/releases/tag/v0.1.0)。展開前にチェックサムを確認する |
 | コンテナ | 公開済みの `ghcr.io/torutesu/shogunagent:v0.1.0`。Linux AMD64 と ARM64。匿名アクセスを確認済み | `docker pull ghcr.io/torutesu/shogunagent:v0.1.0` のあと、[デプロイ設定](deploy/README.md) |
 | CLI と SDK のパッケージ | コードはある。npm の `shogunagent`、npm の `@shogunagent/sdk`、PyPI の `shogunagent` は**未公開** | 下にリンクしたソースの手順を使う。`npx` と `pip` は現在の導入方法ではない |
 | ホスト型 API と連携 | ゲートウェイ、課金、コネクタの実装はリポジトリにある。公開のホスト型アクセスは未確認 | 運用者の設定とプロバイダの認証情報が必要。ホスト名が設定されていても、サービスが動いているとは限らない |
 
 リリースは現在の `main` より古いソースのリビジョンに固定されています。新しいブリッジとウォークスルーのスクリプトを使うには、リポジトリのチェックアウトが必要です。macOS と Windows のバイナリは公開していません。macOS ではソースからビルドできますが、Windows の手順はここでは扱いません。画面や会議の取得は別の [ShogunAI Mac アプリ](docs/MIGRATION.md)が行います。このサーバーは画面や会議を取得しません。
-
-## クイックスタート：出典を保存して取り出す
-
-このローカルの例では、**合成したテキストを使い、モデルを呼ばず、ホスト型のアカウントも使いません**。認証付きの保存と取り出しができることを確かめます。サイトの図にあるような、人・プロジェクト・約束の豊かな状態を自動で抽出するものではありません。
-
-前提：Git、Rust stable、ネイティブの C/C++ ツールチェーン、Python 3、curl。Linux では `clang` と `pkg-config` も必要です。macOS ではコマンドラインの開発者ツールが必要です。コンパイルには数 GB のディスクを見込んでください。この Rust / REST の例に Node と pnpm は要りません。
-
-### 1. サーバーをビルドする
-
-```sh
-git clone https://github.com/Torutesu/Shogunagent.git
-cd Shogunagent
-cargo build --release --locked -p shogun-core \
-  --features daemon-server --bin shogun-api --bin shogun-mcp
-```
-
-`CARGO_TARGET_DIR` を設定している場合は、下の `./target/release` の代わりにその `release` ディレクトリを使ってください。検証済みの Linux アーカイブがあれば、展開した `shogun-api` を代わりに使えます。その場合も、ドキュメントとクライアント用ブリッジのためにチェックアウトは残してください。
-
-### 2. 評価用の秘密鍵を作る
-
-リポジトリの直下で一度だけ実行します。既に `.shogun-demo` ディレクトリがあれば実行を拒み、既存の鍵を置き換えることはありません。このディレクトリは Git の対象外です。
-
-```sh
-(
-  set -eu
-  umask 077
-  mkdir .shogun-demo
-  python3 - <<'PY'
-import os, secrets
-for name, size in [('db.key', 32), ('api.token', 24)]:
-    fd = os.open('.shogun-demo/' + name,
-                 os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as out:
-        out.write(secrets.token_hex(size) + '\n')
-PY
-)
-```
-
-2 つのファイルは他人に見せないでください。暗号化されたストアを開き直すにはデータベースの鍵が必要です。鍵を置き換えても、既存のストアがリセットされたり開けるようになったりはしません。鍵やトークンを、クライアントの設定、チャット、ログ、Git に貼らないでください。
-
-### 3. ローカルサーバーを起動する
-
-```sh
-(
-  set -eu
-  export SHOGUN_DB_KEY_DEMO="$(cat .shogun-demo/db.key)"
-  export SHOGUN_PRINCIPAL_TOKENS="demo:$(cat .shogun-demo/api.token):website-demo"
-  export SHOGUN_API_PORT=7464
-  ./target/release/shogun-api \
-    --multi "$PWD/.shogun-demo/principals" --key-provider env
-)
-```
-
-このターミナルは動かしたままにします。API は `127.0.0.1:7464` で待ち受けます。画面のあるダッシュボードではありません。複数 principal モードでは、最初に認証付きでアクセスしたときに暗号化された `demo` ストアが作られます。環境変数の鍵プロバイダは評価用です。本番の鍵プロバイダとネットワークは[デプロイの手順](deploy/README.md)で扱います。
-
-### 4. 内容を保存して、取り出す
-
-**2 つ目のターミナル**で同じリポジトリのディレクトリに入り、次を実行します。
-
-```sh
-(
-  set -eu
-  SHOGUN_DEMO_TOKEN="$(cat .shogun-demo/api.token)"
-  curl --fail-with-body --silent --show-error \
-    http://127.0.0.1:7464/v1/memory/ingest \
-    -H "Authorization: Bearer $SHOGUN_DEMO_TOKEN" \
-    -H 'Content-Type: application/json' \
-    --data '{"source":"website-demo","actor":"agent:website-demo","thread_key":"kestrel-demo","idempotency_key":"kestrel-demo-v1","events":[{"content":"The Kestrel demo codeword is violet."}]}'
-  printf '\n'
-  curl --fail-with-body --silent --show-error \
-    http://127.0.0.1:7464/v1/memory/recall \
-    -H "Authorization: Bearer $SHOGUN_DEMO_TOKEN" \
-    -H 'Content-Type: application/json' \
-    --data '{"query":"Kestrel","budget_tokens":1000}'
-  printf '\n'
-)
-```
-
-**成功の目安**：取り込みが 1 件の挿入を報告し、recall の出典に “The Kestrel demo codeword is violet.” が含まれます。同じ取り込みをもう一度送ると、新しいイベントは挿入されず、再送として返ります。この段階で型付き状態の `items` が空なのは想定どおりです。検索できる出典の履歴と、レビュー済みの状態は別の出力です。
-
-サーバーは Ctrl+C で止めます。保存したデータを使い続けるには、同じ鍵ファイルで手順 3 から起動し直してください。鍵の作成は繰り返さないでください。
-
-| こう表示されたら | 確認すること |
-|---|---|
-| Connection refused | 1 つ目のターミナルでサーバーが動いていて、ポートが合っているか |
-| Port already in use | 競合しているプロセスを止めるか、別の `SHOGUN_API_PORT` を選んで URL を合わせる |
-| HTTP 401 | このサーバーを設定した秘密のトークンファイルを使っているか |
-| `.shogun-demo` already exists | 元の鍵のまま再利用するか、全手順を通して別の評価用ディレクトリを使う |
-| 出典は出るが、人やプロジェクトが出ない | 処理を設定する。取り込みが成功しても、抽出が終わったわけではない |
 
 ## コーディングエージェントをつなぐ
 

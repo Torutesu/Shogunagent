@@ -220,3 +220,26 @@ check the cited event before acting on one.
 2. Test 5 with a real agent (costs model fees), to measure how often it uses an outdated value.
 3. Per-agent read scopes for captured context, then the management UI (timeline, per-source delete
    that also removes derived state and index rows, retention).
+
+## Automatic context in Claude Code
+
+`shogun connect claude-code --auto` adds two hooks to the user's Claude Code settings. Nothing is
+installed without `--auto`; `shogun disconnect claude-code` removes them.
+
+| Hook | What it does |
+|---|---|
+| `UserPromptSubmit` | Recalls on the prompt, prints what bears on it (Claude Code adds that to the prompt), then saves the prompt |
+| `Stop` | Saves Claude's final answer |
+
+- A line is added only when it holds at least two of the prompt's distinct words (or its only one). A
+  changed value is added only when its project is named in the prompt. Low-confidence state never is.
+- The first prompt of a session also gets the last answer given in the same folder.
+- What this session itself wrote is left out. Prompts starting with `/` are neither used nor saved.
+- Text is capped at 6,000 characters and goes through the same ingest path as any other write,
+  including secret redaction. Tool calls, file contents and the transcript file are not read.
+- Outside the encrypted store it keeps event ids only, in files named by hash.
+- A failure prints nothing and exits 0, so it never blocks a prompt.
+- Claude Code also raises these events for scheduled prompts, so those are saved too.
+
+`scripts/local_experience_e2e.py` checks this against the real server with stand-in clients. It has
+not been measured inside a live Claude Code session, and no effect on answer quality is claimed.

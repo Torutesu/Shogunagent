@@ -1,6 +1,7 @@
 # Connect an agent to your local ShogunAgent server
 
-Complete the [repository quickstart](../README.md#quickstart-save-and-recall-a-source) first.
+`shogun connect <client>` does this for you ([README](../README.md#connect-your-agents)). This page is the way by hand.
+Complete the [manual server setup](manual-setup.md) first.
 Keep `shogun-api` running. These instructions use its multi-principal demo store,
 not a ShogunAI desktop database. Python 3 is the only bridge dependency.
 
