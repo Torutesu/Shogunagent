@@ -173,6 +173,8 @@ fn insert_prepared(
     // Same rule for the two-character search index (V81): a failure leaves the id queued in
     // `event_grams_pending` for the maintenance pass and never fails the capture.
     let _ = crate::search::index_event_grams(conn, id, window_title, content);
+    // And for the stated deadline / format values (V108): derived from the event, never its gate.
+    let _ = crate::fact_values::record_event(conn, id, content, ev.ts);
     Ok(id)
 }
 
@@ -384,6 +386,11 @@ pub fn update_content_and_hash(
         "UPDATE event_log SET content = ?1, content_hash = ?2 WHERE id = ?3",
         params![body.text.as_ref(), hash.as_ref(), event_id],
     )?;
+    if n > 0 {
+        // The V108 trigger dropped what the old text stated; read the new text.
+        let now = conn.query_row("SELECT ts FROM event_log WHERE id = ?1", [event_id], |r| r.get(0))?;
+        crate::fact_values::record_event(conn, event_id, body.text.as_ref(), now)?;
+    }
     Ok(n > 0)
 }
 

@@ -40,11 +40,12 @@ use sha2::{Digest, Sha256};
 use shogun_fusion::budget::{HeuristicEstimator, TokenEstimator};
 use shogun_fusion::confidence::{band, Band, POSSIBLY_PREFIX};
 use shogun_mcp::ingest_api::{
-    IngestOutcome, IngestRequest, Namespace as WireNamespace, RecallEvidence, RecallItem, RecallOutcome,
-    RecallRequest, EVENT_SOURCE,
+    IngestOutcome, IngestRequest, Namespace as WireNamespace, OutdatedValue, RecallEvidence, RecallItem, RecallOutcome,
+    RecallRequest, RecallRevision, StatedValue, EVENT_SOURCE,
 };
 use shogun_memory::actor::{current_read, with_read_scope, Actor, Namespace, ReadScope, WriteContext};
 use shogun_memory::event_log::{self, NewEvent};
+use shogun_memory::fact_values;
 use shogun_memory::state::{self, StateTable};
 
 use super::Db;
@@ -56,6 +57,8 @@ const RECALL_HITS: usize = 24;
 const RECALL_EXCERPT_CHARS: usize = 600;
 /// Most state rows of one kind a recall matches before the budget cuts them.
 const RECALL_ITEMS_PER_KIND: usize = 12;
+/// Most deadline / format revisions a recall reports.
+const RECALL_REVISIONS: usize = 8;
 /// Recent rows of the same thread a new body is compared against for the near-duplicate collapse.
 const NEAR_DUP_RECENT_ROWS: usize = 32;
 
@@ -402,8 +405,60 @@ impl Db {
             .with_conn("agent_recall.items", |conn| recall_items(conn, &request.query, scope, now))
             .map_err(|_| "recall_unavailable".to_string())?;
         let pack = self.assemble_context(&request.query, RECALL_HITS, RECALL_EXCERPT_CHARS);
-        Ok(cut_to_budget(items, pack.facts, pack.evidence, request.budget_tokens))
+        // Which stated deadlines and formats still stand (V108), from the sources this call may read.
+        let ids: Vec<i64> = pack.evidence.iter().map(|e| e.event_id).collect();
+        let rows = self
+            .with_conn("agent_recall.revisions", |conn| {
+                fact_values::rows_for(conn, &request.query, &ids, scope, shogun_mcp::source_policy::current_allows_source)
+            })
+            .map_err(|_| "recall_unavailable".to_string())?;
+        let revisions = fact_values::resolve(rows.clone());
+        let mut outcome = cut_to_budget(items, pack.facts, revisions.iter().map(wire_revision).collect(), pack.evidence, request.budget_tokens);
+        for evidence in &mut outcome.evidence {
+            evidence.outdated = outdated_in(evidence.event_id, &rows, &revisions);
+        }
+        // An outdated source stays readable, after the ones that still stand.
+        outcome.evidence.sort_by_key(|e| !e.outdated.is_empty());
+        Ok(outcome)
     }
+}
+
+fn wire_revision(revision: &fact_values::Revision) -> RecallRevision {
+    let stated = |side: &fact_values::Side| StatedValue {
+        value: side.value.text.clone(),
+        event_id: side.event_id,
+        ts_ms: side.ts,
+        quote: side.quote.clone(),
+    };
+    RecallRevision {
+        subject: revision.subject.clone(),
+        attribute: revision.attribute.as_str(),
+        current: revision.current.as_ref().map(stated),
+        conflicting: revision.conflicting.iter().map(stated).collect(),
+        superseded: revision.superseded.iter().map(stated).collect(),
+    }
+}
+
+/// The values event `id` states as they were before a change it does not know of.
+fn outdated_in(id: i64, rows: &[fact_values::Row], revisions: &[fact_values::Revision]) -> Vec<OutdatedValue> {
+    let mut out: Vec<OutdatedValue> = Vec::new();
+    for row in rows.iter().filter(|row| row.event_id == id) {
+        let Some(revision) = revisions.iter().find(|r| r.subject_key == row.subject_key && r.attribute == row.attribute) else {
+            continue;
+        };
+        if revision.superseded.iter().any(|side| side.value.same_as(&row.value)) {
+            let value = OutdatedValue {
+                subject: revision.subject.clone(),
+                attribute: revision.attribute.as_str(),
+                value: row.value.text.clone(),
+                current: revision.current.as_ref().map(|side| side.value.text.clone()),
+            };
+            if !out.contains(&value) {
+                out.push(value);
+            }
+        }
+    }
+    out
 }
 
 /// Use the search vocabulary for typed recall too: function words cannot select unrelated
@@ -526,12 +581,13 @@ fn item_text(item: &RecallItem) -> String {
     }
 }
 
-/// Cut the recall to `budget_tokens` with the fusion estimator: items (High, then Medium), High
-/// facts, `possibly:` facts, then evidence. Anything left out marks the answer truncated; the
+/// Cut the recall to `budget_tokens` with the fusion estimator: revisions (what the rest of the
+/// answer has to be read against), items (High, then Medium), High facts, `possibly:` facts, then evidence. Anything left out marks the answer truncated; the
 /// returned estimate never exceeds the budget.
 pub fn cut_to_budget(
     items: Vec<RecallItem>,
     facts: Vec<String>,
+    revisions: Vec<RecallRevision>,
     evidence: Vec<crate::context::Evidence>,
     budget_tokens: usize,
 ) -> RecallOutcome {
@@ -546,6 +602,17 @@ pub fn cut_to_budget(
         used += cost;
         true
     };
+    for revision in revisions {
+        let mut line = format!("{} {}", revision.subject, revision.attribute);
+        for side in revision.current.iter().chain(&revision.conflicting).chain(&revision.superseded) {
+            line.push_str(&format!(" {} {}", side.value, side.quote));
+        }
+        if outcome.revisions.len() < RECALL_REVISIONS && take(&line) {
+            outcome.revisions.push(revision);
+        } else {
+            outcome.truncated = true;
+        }
+    }
     for item in items {
         if take(&item_text(&item)) {
             outcome.items.push(item);
@@ -582,6 +649,7 @@ pub fn cut_to_budget(
                 source: evidence.source,
                 title: evidence.title,
                 excerpt: evidence.excerpt,
+                outdated: Vec::new(),
             });
         } else {
             outcome.truncated = true;

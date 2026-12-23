@@ -21,6 +21,22 @@ describe("the state-of-work block", () => {
     expect(facts).not.toContain("budget numbers");
   });
 
+  it("lists changed and conflicting values and marks outdated evidence", () => {
+    const side = (value: string, event_id: number) => ({ value, event_id, ts_ms: 1, quote: `now ${value}` });
+    const block = contextBlock({
+      ...recall,
+      evidence: [{ ...recall.evidence[0]!, outdated: [{ subject: "Mercury", attribute: "deadline", value: "June 18", current: "June 24" }] }],
+      revisions: [
+        { subject: "Mercury", attribute: "deadline", status: "changed", band: "low", current: side("June 24", 9), conflicting: [], superseded: [side("June 18", 4)] },
+        { subject: "Venus", attribute: "format", status: "conflicting", band: "low", current: null, conflicting: [side("PDF", 5), side("Word", 6)], superseded: [] },
+      ],
+    });
+    expect(block).toContain('- Mercury deadline: June 24 (event 9); replaced: June 18 (event 4) — "now June 24"');
+    expect(block).toContain("- Venus format: sources conflict, ask before relying on one: PDF (event 5), Word (event 6)");
+    expect(block).toContain("(event 481) [outdated deadline: June 18, now June 24]");
+    expect(block.split("Possibly")[0]).not.toContain("June 24");
+  });
+
   it("is empty when nothing survives", () => {
     expect(contextBlock({ ...recall, items: [recall.items[2]!], facts: [], possibly: [], evidence: [] })).toBe("");
   });

@@ -6,6 +6,12 @@ fails the publish otherwise.
 
 ## Unreleased
 
+### Added
+
+- `RecallResult.revisions` and `RecallEvidence.outdated`: deadlines and submission formats the sources say changed or
+  disagree about. The context block lists them and marks outdated evidence. Both are absent or
+  empty from older servers.
+
 ## 0.2.0 — 2026-10-26
 
 ### Added

@@ -171,3 +171,64 @@ fn empty_queries_keep_the_existing_request_and_typed_recall_behavior() {
         assert!(outcome.items.is_empty());
     }
 }
+
+fn seen(db: &Db, ts: i64, title: &str, text: &str) -> i64 {
+    db.capture(&NewEvent {
+        ts,
+        source: "capture",
+        kind: "text",
+        app_bundle_id: Some("com.example.Notes"),
+        window_title: Some(title),
+        content: text,
+        content_hash: text,
+        dwell_ms: 0,
+        display_id: None,
+        window_bounds: None,
+    })
+    .expect("capture")
+    .0
+}
+
+#[test]
+fn an_old_deadline_seen_after_its_correction_is_reported_as_outdated() {
+    let db = Db::open_in_memory(Arc::new(|| NOW)).expect("store");
+    let mail = seen(&db, NOW - 20, "Re: Mercury", "Project Mercuryの提出期限は\n6月18日から6月24日に変更された。");
+    let old = seen(&db, NOW - 10, "Old copy", "Project Mercury\n提出期限 6月18日\n提出形式 PDF");
+
+    let out = recall(&db, "Project Mercury 提出期限");
+    assert_eq!(out.revisions.len(), 1, "{out:?}");
+    let revision = &out.revisions[0];
+    assert_eq!(revision.attribute, "deadline");
+    let current = revision.current.as_ref().expect("one value stands");
+    assert_eq!((current.value.as_str(), current.event_id), ("6月24日", mail));
+    assert!(current.quote.contains("6月18日から6月24日に変更された"));
+    assert_eq!(revision.superseded[0].value, "6月18日");
+    assert_eq!(revision.superseded[0].event_id, old);
+
+    let copy = out.evidence.iter().find(|e| e.event_id == old).expect("the old copy stays readable");
+    assert_eq!(copy.outdated.len(), 1);
+    assert_eq!((copy.outdated[0].value.as_str(), copy.outdated[0].current.as_deref()), ("6月18日", Some("6月24日")));
+    assert!(out.evidence.iter().filter(|e| e.event_id != old).all(|e| e.outdated.is_empty()));
+    assert_eq!(out.evidence.last().map(|e| e.event_id), Some(old), "after the sources that stand");
+    // What the rules read is a report of the sources, never a fact.
+    assert!(out.items.is_empty() && out.facts.is_empty() && out.possibly.is_empty());
+
+    let tight = db
+        .agent_recall(&recall_request(&json!({ "query": "Project Mercury 提出期限", "budget_tokens": 100 })).expect("request"))
+        .expect("recall");
+    assert!(tight.used_tokens <= 100);
+    assert_eq!(tight.revisions.len(), 1, "the revision comes before the evidence it corrects");
+}
+
+#[test]
+fn unexplained_disagreement_is_a_conflict_and_unrelated_recall_has_no_revisions() {
+    let db = Db::open_in_memory(Arc::new(|| NOW)).expect("store");
+    seen(&db, NOW - 20, "Brief", "Project Mercury\nSubmission format: PDF");
+    seen(&db, NOW - 10, "Notes", "The Mercury submission format is PowerPoint.");
+    let out = recall(&db, "Mercury submission format");
+    assert_eq!(out.revisions.len(), 1, "{out:?}");
+    assert!(out.revisions[0].current.is_none());
+    assert_eq!(out.revisions[0].conflicting.len(), 2);
+    assert!(out.evidence.iter().all(|e| e.outdated.is_empty()));
+    assert!(recall(&db, "Where is my scuba certificate?").revisions.is_empty());
+}

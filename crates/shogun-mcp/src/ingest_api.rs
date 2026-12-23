@@ -139,6 +139,41 @@ pub struct RecallEvidence {
     pub source: String,
     pub title: Option<String>,
     pub excerpt: String,
+    /// Values this event states that another source says no longer stand.
+    pub outdated: Vec<OutdatedValue>,
+}
+
+/// One outdated value in a piece of evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutdatedValue {
+    pub subject: String,
+    pub attribute: &'static str,
+    pub value: String,
+    /// What replaced it, when the sources agree on one value.
+    pub current: Option<String>,
+}
+
+/// A value and the source that states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatedValue {
+    pub value: String,
+    pub event_id: i64,
+    pub ts_ms: i64,
+    pub quote: String,
+}
+
+/// A deadline or format the sources say changed, or disagree about. A report of what the sources
+/// say, read by local rules: always the Low band, never a fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecallRevision {
+    pub subject: String,
+    /// `deadline` or `format`.
+    pub attribute: &'static str,
+    /// The value that stands; `None` when the sources conflict.
+    pub current: Option<StatedValue>,
+    /// The values in conflict, latest seen first; empty when one stands.
+    pub conflicting: Vec<StatedValue>,
+    pub superseded: Vec<StatedValue>,
 }
 
 /// One state row a recall matched: a commitment, open loop, person or project with its
@@ -169,6 +204,8 @@ pub struct RecallOutcome {
     /// Medium-confidence facts, each already prefixed `possibly: `.
     pub possibly: Vec<String>,
     pub evidence: Vec<RecallEvidence>,
+    /// Deadlines and formats the sources say changed, or disagree about.
+    pub revisions: Vec<RecallRevision>,
     /// Something was left out to stay within the budget.
     pub truncated: bool,
     /// Estimated tokens of what is returned.
@@ -346,6 +383,10 @@ pub fn render_ingest(request: &IngestRequest, outcome: &IngestOutcome, latency_m
     .to_string()
 }
 
+fn stated_json(v: &StatedValue) -> Value {
+    json!({ "value": v.value, "event_id": v.event_id, "ts_ms": v.ts_ms, "quote": v.quote })
+}
+
 /// The `memory.recall` envelope: facts, hedged facts, evidence, and a free `usage`.
 pub fn render_recall(request: &RecallRequest, outcome: &RecallOutcome, latency_ms: u64) -> String {
     json!({
@@ -368,6 +409,21 @@ pub fn render_recall(request: &RecallRequest, outcome: &RecallOutcome, latency_m
                 "source": e.source,
                 "title": e.title,
                 "excerpt": e.excerpt,
+                "outdated": e.outdated.iter().map(|o| json!({
+                    "subject": o.subject,
+                    "attribute": o.attribute,
+                    "value": o.value,
+                    "current": o.current,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "revisions": outcome.revisions.iter().map(|r| json!({
+                "subject": r.subject,
+                "attribute": r.attribute,
+                "status": if r.current.is_some() { "changed" } else { "conflicting" },
+                "band": "low",
+                "current": r.current.as_ref().map(stated_json),
+                "conflicting": r.conflicting.iter().map(stated_json).collect::<Vec<_>>(),
+                "superseded": r.superseded.iter().map(stated_json).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "truncated": outcome.truncated,
             "budget_tokens": request.budget_tokens,

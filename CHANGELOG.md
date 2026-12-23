@@ -4,6 +4,12 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
 
 ## Unreleased
 
+### Added
+
+- `memory.recall` reports deadlines and submission formats that a source says changed
+  (`revisions`), marks evidence still stating the old value (`outdated`), and reports unexplained
+  disagreements as conflicts (schema V108; see docs/context-capture.md).
+
 ## 0.2.0 — 2026-10-29
 
 ### Added

@@ -82,6 +82,34 @@ export interface RecallEvidence {
   source: string;
   title: string | null;
   excerpt: string;
+  /** Values this event states that another source says no longer stand. Absent from older servers. */
+  outdated?: OutdatedValue[];
+}
+
+export interface OutdatedValue {
+  subject: string;
+  attribute: "deadline" | "format";
+  value: string;
+  /** What replaced it; null when the sources conflict. */
+  current: string | null;
+}
+
+export interface StatedValue {
+  value: string;
+  event_id: number;
+  ts_ms: number;
+  quote: string;
+}
+
+/** A deadline or format the sources say changed, or disagree about. What sources say, not a fact. */
+export interface RecallRevision {
+  subject: string;
+  attribute: "deadline" | "format";
+  status: "changed" | "conflicting";
+  band: "low";
+  current: StatedValue | null;
+  conflicting: StatedValue[];
+  superseded: StatedValue[];
 }
 
 export interface RecallResult {
@@ -91,6 +119,8 @@ export interface RecallResult {
   /** Medium-confidence facts, each prefixed `possibly: `. */
   possibly: string[];
   evidence: RecallEvidence[];
+  /** Absent from older servers. */
+  revisions?: RecallRevision[];
   truncated: boolean;
   budget_tokens: number;
   used_tokens: number;
