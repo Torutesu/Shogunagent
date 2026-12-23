@@ -964,6 +964,14 @@ shogun — ShogunAI Memory API (CLI face)
 USAGE:
     shogun [--token <t>] <command>
 
+LOCAL SERVER (your own encrypted store in ~/.shogunagent; no account, no model call):
+    demo                      See it work in a throwaway store, then delete it
+    start | stop              Start or stop your local server
+    connect <client>          Connect claude-code, codex, cursor or claude-desktop [--print];
+                              claude-code --auto also saves and recalls on every prompt
+    disconnect <client>       Undo connect; the store is kept
+    mcp [--client <name>]     The stdio MCP server a connected client runs
+
 COMMANDS:
     search <query> [--depth warm|auto|all] [--from-ms N --to-ms N] [--source-kind KIND]
                               Federated memory search; deep ranges are half-open [from,to)

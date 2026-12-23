@@ -1,8 +1,8 @@
 name: release
 
 # Tag `v*` on main: Linux x86_64 and arm64 binaries (shogun-api, shogun-mcp, shogun) and a
-# multi-arch container image on GHCR. macOS arm64 binaries are added once a macOS runner is
-# budgeted; until then the Mac path is the ShogunAI app.
+# multi-arch container image on GHCR, plus macOS arm64 and x86_64 binaries. Linux builds run on
+# Ubuntu 22.04 so the binaries start on glibc 2.35 and later. `install.sh` downloads these assets.
 
 on:
   push:
@@ -22,9 +22,13 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
+            runner: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -33,13 +37,16 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y clang pkg-config
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang pkg-config
       - name: build
         run: |
           # Server build profile: `embed-local` on (E24). It downloads nothing; the model comes from
           # an explicit `shogun models fetch` and the ONNX Runtime library is resolved at run time.
           cargo build --release --locked --target ${{ matrix.target }} -p shogun-core --features daemon-server,embed-local --bin shogun-api --bin shogun-mcp
           cargo build --release --locked --target ${{ matrix.target }} -p shogun-cli --features embed-local --bin shogun
+      - name: the built commands work together on this system
+        run: target/${{ matrix.target }}/release/shogun demo
       - name: package
         run: |
           set -euo pipefail
@@ -48,7 +55,8 @@ jobs:
           cp target/${{ matrix.target }}/release/{shogun-api,shogun-mcp,shogun} "$out/"
           cp LICENSE README.md SKILL.md "$out/"
           tar -czf "$out.tar.gz" "$out"
-          sha256sum "$out.tar.gz" > "$out.tar.gz.sha256"
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          "${sum[@]}" "$out.tar.gz" > "$out.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
@@ -158,7 +166,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: '*-unknown-linux-gnu'
+          pattern: '*-{unknown-linux-gnu,apple-darwin}'
           path: dist
           merge-multiple: true
       - uses: softprops/action-gh-release@v2

@@ -1,0 +1,123 @@
+use super::*;
+
+fn args(line: &str) -> Vec<String> {
+    line.split_whitespace().map(String::from).collect()
+}
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("shogun-local-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+    fn store(&self) -> Store {
+        Store { dir: self.0.clone(), detached: false }
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn parses_the_local_verbs_and_refuses_the_rest() {
+    assert_eq!(parse(&args("demo")).unwrap(), Verb::Demo);
+    assert_eq!(parse(&args("connect codex")).unwrap(), Verb::Connect { client: "codex", print: false, auto: false });
+    assert_eq!(parse(&args("connect cursor --print")).unwrap(), Verb::Connect { client: "cursor", print: true, auto: false });
+    assert_eq!(parse(&args("mcp --client claude-code")).unwrap(), Verb::Mcp { client: "claude-code" });
+    assert!(parse(&args("connect")).unwrap_err().contains("claude-code"));
+    assert!(parse(&args("connect emacs")).unwrap_err().contains("unknown client"));
+    assert_eq!(parse(&args("connect claude-code --auto")).unwrap(), Verb::Connect { client: "claude-code", print: false, auto: true });
+    assert!(parse(&args("connect codex --auto")).unwrap_err().contains("claude-code only"));
+    assert!(parse(&args("connect codex --force")).is_err());
+    assert_eq!(parse(&args("disconnect cursor")).unwrap(), Verb::Disconnect { client: "cursor" });
+    assert!(parse(&args("start now")).is_err());
+}
+
+#[test]
+fn keys_are_private_kept_and_never_regenerated_over_a_store() {
+    let dir = Dir::new("keys");
+    let store = dir.store();
+    store.initialize().unwrap();
+    let key = store.secret("db.key").unwrap();
+    assert_ne!(key, store.secret("codex.token").unwrap());
+    let mode = |name: &str| std::fs::metadata(store.path(name)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(""), mode("db.key"), mode("codex.token")), (0o700, 0o600, 0o600));
+    store.initialize().unwrap();
+    assert_eq!(store.secret("db.key").unwrap(), key);
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), CLIENTS.len() + 1, "no partial files left");
+
+    std::fs::set_permissions(store.path("db.key"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(store.initialize().unwrap_err().contains("readable by you alone"));
+    std::fs::remove_file(store.path("db.key")).unwrap();
+    std::fs::create_dir(store.path("principals")).unwrap();
+    assert!(store.initialize().unwrap_err().contains("Restore the original key"));
+    assert!(!store.path("db.key").exists());
+}
+
+#[test]
+fn a_recorded_port_counts_only_while_the_server_holds_the_lock() {
+    let dir = Dir::new("lock");
+    let store = dir.store();
+    store.initialize().unwrap();
+    std::fs::write(store.path("port"), "4242").unwrap();
+    assert_eq!(store.port(), None);
+    let (held, free) = store.lock().unwrap();
+    assert!(free);
+    assert_eq!(store.port(), Some(4242));
+    drop(held);
+    assert_eq!(store.port(), None, "a dead server's port gets no token");
+    assert!(!store.stop().unwrap());
+}
+
+#[test]
+fn a_client_config_keeps_everything_else() {
+    let entry = json_entry("/opt/shogun", &args("mcp --client cursor"), None);
+    let current = r#"{"theme":"dark","mcpServers":{"other":{"command":"x"}}}"#;
+    let text = merged_config(Some(current), &entry).unwrap().unwrap();
+    let merged: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(merged["theme"], "dark");
+    assert_eq!(merged["mcpServers"]["other"]["command"], "x");
+    assert_eq!(merged["mcpServers"]["shogunagent"], entry);
+    assert_eq!(merged_config(Some(&text), &entry).unwrap(), None, "already set up");
+    assert!(merged_config(None, &entry).unwrap().is_some());
+    let removed: Value = serde_json::from_str(&config_without(Some(&text)).unwrap().unwrap()).unwrap();
+    assert_eq!(removed, serde_json::from_str::<Value>(current).unwrap(), "disconnect undoes connect");
+    assert_eq!(config_without(Some(current)).unwrap(), None);
+    for broken in ["{ // comment\n}", "[]", r#"{"mcpServers":[]}"#] {
+        assert!(merged_config(Some(broken), &entry).unwrap_err().contains("nothing was changed"));
+    }
+}
+
+#[test]
+fn client_commands_carry_no_secret_and_quote_paths() {
+    let words = add_command("claude-code", "/my apps/shogun", &args("mcp --client claude-code"), Some("/x")).unwrap();
+    assert_eq!(
+        words.iter().map(|w| shell_quote(w)).collect::<Vec<_>>().join(" "),
+        "claude mcp add --scope user shogunagent --env SHOGUN_HOME=/x -- '/my apps/shogun' mcp --client claude-code"
+    );
+    assert!(add_command("cursor", "x", &[], None).is_none());
+    assert_eq!(shell_quote("it's"), r"'it'\''s'");
+}
+
+#[test]
+fn the_bridge_names_the_method_and_tool_and_answers_every_request() {
+    let ok = |body: &str| Ok(http::HttpResponse { status: 200, body: body.to_string() });
+    let line = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"memory.recall"}}"#;
+    let reply = forward(line, |method, tool, body| {
+        assert_eq!((method, tool, body), ("tools/call", Some("memory.recall"), line));
+        ok(r#"{"jsonrpc":"2.0","id":7,"result":{}}"#)
+    });
+    assert_eq!(reply.unwrap()["id"], 7);
+    // A notification is sent on and never answered, even when it fails.
+    let notice = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    assert_eq!(forward(notice, |_, _, _| Err("down".into())), None);
+    let failed = forward(line, |_, _, _| Err("down".into())).unwrap();
+    assert_eq!((failed["id"].clone(), failed["error"]["message"].clone()), (json!(7), json!("down")));
+    let refused = forward(line, |_, _, _| Ok(http::HttpResponse { status: 401, body: r#"{"error":"unauthorized"}"#.into() }));
+    assert!(refused.unwrap()["error"]["message"].as_str().unwrap().contains("HTTP 401"));
+    assert_eq!(forward("nope", |_, _, _| ok("")).unwrap()["error"]["code"], -32700);
+    assert_eq!(forward("[1]", |_, _, _| ok("")).unwrap()["error"]["code"], -32600);
+}

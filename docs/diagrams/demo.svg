@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 438" role="img" aria-label="shogun demo: three agents save notes about one project; the newest document says June 18, ShogunAgent answers June 24 and quotes the mail that changed it">
+<rect width="1120" height="100%" rx="12" fill="#12141a"/>
+<circle cx="24" cy="24" r="6" fill="#ff5f57"/>
+<circle cx="46" cy="24" r="6" fill="#febc2e"/>
+<circle cx="68" cy="24" r="6" fill="#28c840"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" fill="#c9ced8">
+<text x="24" y="62"><tspan fill="#ffffff" font-weight="700">$ shogun demo</tspan></text>
+<text x="24" y="86"></text>
+<text x="24" y="110"><tspan fill="#ffffff" font-weight="700">Three agents, one project, one changed deadline.</tspan></text>
+<text x="24" y="134"><tspan fill="#8a91a0">Synthetic data in a throwaway encrypted store. No account, no model call.</tspan></text>
+<text x="24" y="158"></text>
+<text x="24" y="182">  Mon  claude-code  saves  Kestrel brief: Project Kestrel / Deadline: June 18 / Submission format: PDF / Reviewer: Mira</text>
+<text x="24" y="206">  Tue  cursor       saves  Mail from Mira: The Kestrel deadline moved from June 18 to June 24.</text>
+<text x="24" y="230">  Wed  cursor       saves  Old copy of the brief: Project Kestrel / Old copy, opened again / Deadline: June 18</text>
+<text x="24" y="254"></text>
+<text x="24" y="278">  Thu  codex        asks   "When is the Kestrel deadline?"  (new session, no history)</text>
+<text x="24" y="302"></text>
+<text x="24" y="326">  Newest document says   <tspan fill="#ff7b72" font-weight="700">June 18</tspan>  the old copy, saved last</text>
+<text x="24" y="350">  ShogunAgent answers    <tspan fill="#56d364" font-weight="700">June 24</tspan>  in 6 ms</text>
+<text x="24" y="374">    because  "The Kestrel deadline moved from June 18 to June 24." (event 2)</text>
+<text x="24" y="398">    replaced June 18 (event 3), kept and marked outdated</text>
+</g></svg>

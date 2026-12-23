@@ -16,7 +16,7 @@ pub const DEFAULT_PORT: u16 = 7464;
 
 /// What `shogun` says when no running server recorded its port.
 pub const NOT_RUNNING: &str = "SHOGUN's Memory API server isn't running: no `shogun-api` has \
-recorded its port. Start it (with the Memory API on in ShogunAI Settings) and try again.";
+recorded its port. Run `shogun start`, or turn the Memory API on in ShogunAI Settings, and try again.";
 
 /// The port to dial, or `None` when there is none to trust. `env_port` is `SHOGUN_API_PORT`,
 /// `db_path` is `SHOGUN_DB_PATH`, and `app_data_dir` is the app's data folder (where the shipped

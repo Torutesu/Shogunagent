@@ -6,9 +6,19 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
 
 ### Added
 
+- `shogun demo`, `start`, `stop`, `connect`, `disconnect` and `mcp`: a local encrypted store and its
+  server without keys to create or terminals to keep open.
+- `shogun connect claude-code --auto`: Claude Code hooks that add what the store holds about a prompt
+  and save prompts and final answers locally. Opt-in.
+- `install.sh`, and release builds for macOS (arm64, x86_64) and for glibc 2.35 and later.
 - `memory.recall` reports deadlines and submission formats that a source says changed
   (`revisions`), marks evidence still stating the old value (`outdated`), and reports unexplained
   disagreements as conflicts (schema V108; see docs/context-capture.md).
+
+### Fixed
+
+- `memory.recall` returned nothing when a question held a word such as "deadline" or "project" and no
+  reviewed state matched it; source events are now returned.
 
 ## 0.2.0 — 2026-10-29
 

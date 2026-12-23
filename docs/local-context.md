@@ -1,6 +1,6 @@
 # Shared local context preview
 
-Use synthetic data only. Requires the [source build prerequisites](../README.md#quickstart-save-and-recall-a-source) and Python 3.9+. Commands run at the checkout root.
+Use synthetic data only. Requires the [source build prerequisites](manual-setup.md) and Python 3.9+. Commands run at the checkout root.
 
 1. Leave `python3 scripts/local_context.py start` running in a dedicated terminal. It builds the Rust daemon and reuses a private evaluation store at .shogun-demo/context with three separate credentials for one demo principal on loopback port 7478. Stop with Ctrl+C. Keep the original keys. Do not share this directory. Existing quickstart stores are separate.
 2. Run `python3 scripts/local_context.py check` to test all identities. Run `python3 scripts/local_context.py verify` to save two synthetic notes and check the other token can retrieve both. This does not run a model.

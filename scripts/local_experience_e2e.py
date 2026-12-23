@@ -1,0 +1,173 @@
+"""End-to-end check of the first minutes with ShogunAgent: demo, start, connect, mcp, hook.
+
+Drives the real `shogun` and `shogun-api` in a temporary HOME with synthetic text. Clients are
+stand-ins that record how they were called; no model, no network, no real client settings.
+
+    cargo build -p shogun-cli --bin shogun
+    cargo build --profile fast -p shogun-core --features daemon-server --bin shogun-api
+    python3 scripts/local_experience_e2e.py
+"""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+SHOGUN = Path(os.environ.get("SHOGUN_BIN", TARGET / "debug/shogun"))
+API = Path(os.environ.get("SHOGUN_API_BIN", TARGET / "fast/shogun-api"))
+SECRET = "sk-ant-api03-" + "A1b2C3d4" * 6
+results = []
+
+
+def check(label, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + label + ("" if ok else f" ({detail})"))
+    results.append(bool(ok))
+
+
+class Home:
+    def __init__(self, tmp):
+        self.home = Path(tmp) / "home"
+        self.project = self.home / "work/kestrel-app"
+        self.project.mkdir(parents=True)
+        self.store = self.home / ".shogunagent"
+        fake = self.home / "bin"
+        fake.mkdir()
+        for name in ("claude", "codex"):
+            path = fake / name
+            path.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$HOME/clients.log"\n')
+            path.chmod(0o755)
+        self.env = {"HOME": str(self.home), "PATH": f"{fake}:/usr/bin:/bin", "SHOGUN_API_BIN": str(API),
+                    "TMPDIR": tmp}
+
+    def run(self, *args, stdin="", **env):
+        return subprocess.run([str(SHOGUN), *args], input=stdin, capture_output=True, text=True,
+                              timeout=60, env=dict(self.env, **env))
+
+    def hook(self, event, session, **fields):
+        body = {"session_id": session, "cwd": str(self.project), "hook_event_name": event, **fields}
+        done = self.run("hook", "claude-code", stdin=json.dumps(body))
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    def ask(self, session, prompt):
+        return self.hook("UserPromptSubmit", session, prompt=prompt)
+
+    def pid(self):
+        return int((self.store / "pid").read_text())
+
+
+def main():
+    for binary in (SHOGUN, API):
+        if not binary.exists():
+            raise SystemExit(f"Missing {binary}. Build it first (see the module docstring).")
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Home(tmp)
+        try:
+            demo(home, tmp)
+            clients(home)
+            automatic(home)
+        finally:
+            home.run("stop")
+    print(f"{sum(results)}/{len(results)} checks passed")
+    return 0 if all(results) else 1
+
+
+def demo(home, tmp):
+    done = home.run("demo")
+    check("demo answers with the changed deadline and its source",
+          done.returncode == 0 and "ShogunAgent answers    June 24" in done.stdout
+          and "moved from June 18 to June 24" in done.stdout, done.stdout + done.stderr)
+    check("demo leaves no store and no server", not list(Path(tmp).glob("shogun-demo-*")) and not home.store.exists())
+
+
+def clients(home):
+    lines = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    ]
+    script = "".join(json.dumps(line) + "\n" for line in lines)
+    racing = [subprocess.Popen([str(SHOGUN), "mcp", "--client", "codex"], env=home.env, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True) for _ in range(6)]
+    for process in racing:
+        process.stdin.write(script)
+        process.stdin.close()
+    replies = [[json.loads(line) for line in process.stdout] for process in racing]
+    for process in racing:
+        process.wait(30)
+    check("six clients starting at once share one server and all get answers",
+          all([r.get("id") for r in one] == [1, 2] and "result" in one[1] for one in replies), replies)
+    names = {tool["name"] for tool in replies[0][1]["result"]["tools"]}
+    check("the bridge lists the core tools", {"memory.recall", "memory.ingest", "state.commitments.list"} <= names)
+
+    done = home.run("ingest", json.dumps({"source": "cli", "actor": "agent:cli", "idempotency_key": "one",
+                                          "events": [{"content": "The Osprey deadline is May 3."}]}))
+    check("plain commands use the local store", done.returncode == 0, done.stderr)
+    os.kill(home.pid(), signal.SIGKILL)
+    time.sleep(0.2)
+    found = home.run("recall", "Osprey deadline")
+    check("after a crash the next command starts the server and the data is there", "May 3" in found.stdout, found.stderr)
+    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in home.store.iterdir() if p.is_file()}
+    check("keys, tokens and logs are owner-only", set(modes.values()) == {"0o600"}, modes)
+
+    home.run("connect", "claude-code")
+    home.run("connect", "codex")
+    log = (home.home / "clients.log").read_text()
+    token = (home.store / "codex.token").read_text().strip()
+    check("connect uses the clients' own commands and passes no token",
+          "claude mcp add --scope user shogunagent -- " in log and "codex mcp add shogunagent -- " in log and token not in log, log)
+    config = home.home / ".cursor/mcp.json"
+    config.parent.mkdir()
+    before = {"mcpServers": {"other": {"command": "x"}}}
+    config.write_text(json.dumps(before))
+    home.run("connect", "cursor")
+    check("connect keeps the user's other servers", set(json.loads(config.read_text())["mcpServers"]) == {"other", "shogunagent"})
+    home.run("disconnect", "cursor")
+    check("disconnect puts the settings back", json.loads(config.read_text()) == before)
+
+
+def automatic(home):
+    settings = home.home / ".claude/settings.json"
+    done = home.run("connect", "claude-code", "--auto")
+    check("--auto says what is saved and what is sent on", "saved to your local encrypted store" in done.stdout
+          and "sent to your model provider" in done.stdout, done.stdout + done.stderr)
+    check("--auto installs both hooks", set(json.loads(settings.read_text())["hooks"]) == {"UserPromptSubmit", "Stop"})
+
+    first = home.ask("s1", "The Kestrel deadline moved from June 18 to June 24. Update the plan.")
+    check("nothing is added when the store knows nothing about it", first == "", first)
+    home.hook("Stop", "s1", last_assistant_message="Updated plan.md. Mira reviews Kestrel. The budget is still open. Key " + SECRET)
+    again = home.ask("s1", "Who reviews Kestrel and what about the budget?")
+    check("a session is not told what it said itself", "Updated plan.md" not in again, again)
+
+    resumed = home.ask("s2", "continue")
+    check("a new session starts from the last answer in the folder", "Updated plan.md. Mira reviews Kestrel" in resumed, resumed)
+    drafted = home.ask("s3", "Draft the Kestrel status mail with the deadline")
+    check("a new session gets the changed deadline with its source",
+          "Kestrel deadline is June 24" in drafted and "replacing June 18" in drafted, drafted)
+    check("a secret in an answer never comes back", SECRET not in resumed + drafted)
+    unrelated = home.ask("s3", "fix the css of the login button")
+    check("an unrelated prompt gets nothing", unrelated == "", unrelated)
+    check("a slash command is not saved", home.ask("s3", "/clear Kestrel deadline") == "")
+
+    codex = json.loads(home.run("recall", "Kestrel review").stdout)["result"]["evidence"]
+    check("another client reads what Claude Code did", any("Mira reviews Kestrel" in e["excerpt"] for e in codex), codex)
+    clear = [str(p) for p in home.store.rglob("*") if p.is_file() and b"Kestrel" in p.read_bytes()]
+    check("no text is stored in clear", not clear, clear)
+
+    bad = home.run("hook", "claude-code", stdin="garbage")
+    down = home.run("hook", "claude-code", stdin=json.dumps({"session_id": "x", "cwd": "/", "hook_event_name": "UserPromptSubmit",
+                                                             "prompt": "Kestrel"}), SHOGUN_HOME="/proc/none")
+    check("a failing hook stays silent and never blocks the prompt",
+          (bad.returncode, bad.stdout, down.returncode, down.stdout) == (0, "", 0, ""), (bad, down))
+    home.run("disconnect", "claude-code")
+    check("disconnect removes the hooks", settings.read_text() == "{}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

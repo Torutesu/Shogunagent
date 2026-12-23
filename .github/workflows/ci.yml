@@ -89,6 +89,12 @@ jobs:
         run: python3 scripts/context_capture_e2e.py
       - name: local context launcher tests
         run: python3 -m unittest discover -s scripts -p test_local_context.py
+      - name: first-minutes check (demo, start, connect, mcp, automatic context; no model)
+        run: |
+          cargo build --locked -p shogun-cli --bin shogun
+          python3 scripts/local_experience_e2e.py
+      - name: installer (local fake release)
+        run: python3 -m unittest discover -s scripts -p test_install.py
 
   guards:
     name: invariant guards
