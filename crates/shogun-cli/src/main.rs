@@ -21,10 +21,16 @@ fn main() -> ExitCode {
         return shogun_cli::models::run(&args[1..]);
     }
 
+    // `demo`, `start`, `stop`, `connect` and `mcp` run or reach the user's own local server.
+    #[cfg(unix)]
+    if args.first().is_some_and(|verb| shogun_cli::local::VERBS.contains(&verb.as_str())) {
+        return shogun_cli::local::run(&args);
+    }
+
     let invocation = match parse(&args) {
         Ok(inv) => inv,
         Err(err) => {
-            eprintln!("error: {}\n\n{}", err.message(), command::USAGE);
+            eprintln!("error: {}\nSee `shogun help`. New here? `shogun demo`", err.message());
             return ExitCode::from(2);
         }
     };
@@ -162,11 +168,27 @@ fn main() -> ExitCode {
     let db_path = std::env::var_os("SHOGUN_DB_PATH").filter(|p| !p.is_empty());
     // No recorded port: the server is not running. Never guess one (audit 2026-10-20): whatever
     // holds the default port would receive the bearer token.
-    let Some(port) = port::resolve(
+    let recorded = port::resolve(
         std::env::var("SHOGUN_API_PORT").ok().as_deref(),
         db_path.as_deref().map(std::path::Path::new),
         shogun_mcp::plan_source::app_data_dir().as_deref(),
-    ) else {
+    );
+    // With no server named or recorded, the user's own local store (`shogun start`), if any.
+    #[cfg(unix)]
+    let local = if recorded.is_some() || db_path.is_some() {
+        None
+    } else {
+        match shogun_cli::local::existing().transpose() {
+            Ok(found) => found,
+            Err(why) => {
+                eprintln!("error: {why}");
+                return ExitCode::from(3);
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let local: Option<(u16, String)> = None;
+    let Some(port) = recorded.or(local.as_ref().map(|(port, _)| *port)) else {
         eprintln!("{}", port::NOT_RUNNING);
         eprintln!("{}", start_hint());
         return ExitCode::from(3);
@@ -176,7 +198,11 @@ fn main() -> ExitCode {
     let token_var = if port::needs_admin(&call.path) { "SHOGUN_ADMIN_TOKEN" } else { "SHOGUN_API_TOKEN" };
     let token = invocation
         .token
-        .or_else(|| std::env::var(token_var).ok().filter(|t| !t.is_empty()))
+        .or_else(|| match &local {
+            // Never a token meant for another server, and never the agent token on an operator route.
+            Some((_, token)) => (!port::needs_admin(&call.path)).then(|| token.clone()),
+            None => std::env::var(token_var).ok().filter(|t| !t.is_empty()),
+        })
         .filter(|_| port::needs_token(&call.path));
 
     match http::request(port, call.method, &call.path, token.as_deref(), call.body.as_deref()) {

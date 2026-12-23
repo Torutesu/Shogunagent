@@ -11,6 +11,10 @@ pub mod command;
 pub mod hint;
 pub mod models;
 pub mod http;
+#[cfg(unix)]
+pub mod hook;
+#[cfg(unix)]
+pub mod local;
 pub mod parse;
 pub mod plan;
 pub mod port;

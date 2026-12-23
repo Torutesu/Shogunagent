@@ -24,6 +24,23 @@ pub fn request(
     token: Option<&str>,
     body: Option<&str>,
 ) -> std::io::Result<HttpResponse> {
+    request_with(port, method, path, token, body, &[])
+}
+
+/// [`request`] with extra headers (the MCP transport names the method and tool in them).
+pub fn request_with(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    headers: &[(&str, &str)],
+) -> std::io::Result<HttpResponse> {
+    // A value with a line break would add a header of its own.
+    if headers.iter().any(|(_, value)| value.contains(['\r', '\n'])) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(read_timeout_for(path)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -31,7 +48,7 @@ pub fn request(
     let body = body.unwrap_or("");
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(req.as_bytes())?;
@@ -51,6 +68,9 @@ pub fn read_timeout_for(path: &str) -> Duration {
     } else if path.starts_with("/v1/memory/search?") && path.split(['?', '&']).any(|kv| kv == "mode=ai") {
         // #940 B2b: the server waits for the app's AI step (up to ~30 s) before falling back.
         Duration::from_secs(45)
+    } else if path == "/mcp" {
+        // One route for every tool: as long as the slowest of them.
+        Duration::from_secs(75)
     } else {
         Duration::from_secs(10)
     }

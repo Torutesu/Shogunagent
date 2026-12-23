@@ -29,6 +29,9 @@ shogun-core = { path = "../shogun-core", features = ["db"] }
 # The model table of `shogun models` (E24). Already in the graph through shogun-core / shogun-mcp.
 shogun-memory = { path = "../shogun-memory" }
 serde_json = "1"
+# Keys and tokens of the local store (`shogun start`).
+getrandom = "0.3"
+sha2 = "0.10"
 
 # On a Mac the command finds the app's `memory.db` under `~/Library/Application Support`
 # (`shogun_mcp::plan_source::app_data_dir`), which the Mac app's `desktop` feature compiles

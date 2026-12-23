@@ -49,6 +49,10 @@ ALLOWLIST: dict[str, str] = {
         "chooses the platform CPU / RSS reader for the bench's resource section (Linux "
         "`/proc`, macOS `spike_harness::cpu`, none elsewhere)."
     ),
+    "crates/shogun-cli/src/local.rs": (
+        "`shogun connect claude-desktop` edits Claude Desktop's own settings file, whose folder "
+        "differs per OS; the CLI is the same on both."
+    ),
     "crates/shogun-memory/src/embed_onnx.rs": (
         "the ONNX runtime's shared-library file name differs per OS (`.dylib` / `.so`); the "
         "developer-only local embedder loads it dynamically on either."
