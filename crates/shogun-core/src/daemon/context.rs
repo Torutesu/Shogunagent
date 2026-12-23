@@ -1121,6 +1121,30 @@ impl Db {
                 hits = rank_context_hits(&query_plan.topical_terms, retry.hits, max_hits);
             }
         }
+        // A word like "deadline", "project" or "week" puts that kind of derived row first; it does
+        // not hide the sources. Until processing has derived such rows (a new store has none), the
+        // answer is only in the events, so the free places go to an unfocused search.
+        if options.focus != shogun_memory::search::MemoryQueryFocus::Any
+            && hits.len() < max_hits
+            && started.elapsed().as_millis() as u64 <= RETRIEVAL_BUDGET_MS
+        {
+            options.focus = shogun_memory::search::MemoryQueryFocus::Any;
+            if let Ok(wider) = shogun_memory::search::search_federated(
+                &conn,
+                query,
+                query_embedding.as_deref(),
+                now,
+                &options,
+                candidate_limit,
+            ) {
+                for hit in rank_context_hits(&query_plan.topical_terms, wider.hits, max_hits) {
+                    let known = hits.iter().any(|h| h.source_kind == hit.source_kind && h.source_id == hit.source_id);
+                    if !known && hits.len() < max_hits {
+                        hits.push(hit);
+                    }
+                }
+            }
+        }
 
         // Explicitly saved preferences remain available for paraphrased questions. Keep whole
         // notes within a fixed budget; older/larger notes still use the searchable lane.

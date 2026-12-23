@@ -232,3 +232,22 @@ fn unexplained_disagreement_is_a_conflict_and_unrelated_recall_has_no_revisions(
     assert!(out.evidence.iter().all(|e| e.outdated.is_empty()));
     assert!(recall(&db, "Where is my scuba certificate?").revisions.is_empty());
 }
+
+#[test]
+fn a_word_naming_a_kind_of_row_does_not_hide_the_sources() {
+    let db = Db::open_in_memory(Arc::new(|| NOW)).expect("store");
+    let event = seen(&db, NOW - 10, "Notes", "Osprey ships on May 3 and Mira reviews it.");
+    for query in [
+        "Osprey deadline",
+        "What is the status of the Osprey project?",
+        "Osprey meeting",
+        "Who is the Osprey contact person?",
+        "Osprey brief",
+        "Osprey plan by month",
+        "Osprey conversation",
+    ] {
+        let out = recall(&db, query);
+        assert!(out.evidence.iter().any(|e| e.event_id == event), "{query:?}: {out:?}");
+    }
+    assert!(recall(&db, "scuba project deadline").evidence.is_empty(), "still only what matches");
+}
