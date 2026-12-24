@@ -16,16 +16,24 @@ Claude Code に「締切が変わった」と伝えておけば、翌日は Code
 ## 試す
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh
+shogun demo
+```
+
+macOS と Linux（glibc 2.35 以降）の arm64 と x86_64 に対応しています。スクリプトは、ダウンロードの SHA-256 を確認してから、`shogun` と `shogun-api` を `~/.local/bin` に置きます。このフォルダが `PATH` にない場合は、実行するコマンドを表示します。デモは合成したテキストを使い捨てのストアに入れ、1 秒ほどで終わって削除します。
+
+<details><summary>ソースからビルドする</summary>
+
+```sh
 git clone https://github.com/Torutesu/Shogunagent.git && cd Shogunagent
 cargo build --release --locked -p shogun-core -p shogun-cli \
   --features shogun-core/daemon-server --bin shogun-api --bin shogun
 ./target/release/shogun demo
 ```
 
-ビルドには Rust、C/C++ ツールチェーン、数 GB のディスクが必要です（Linux では `clang` と `pkg-config` も）。デモは合成したテキストを使い捨てのストアに入れ、1 秒ほどで終わって削除します。
+ビルドには Rust、C/C++ ツールチェーン、数 GB のディスクが必要です（Linux では `clang` と `pkg-config` も）。
 
-> リリース v0.3.0（**まだ公開していません**）からは、macOS でも Linux でもビルドが要らなくなります：
-> `curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh`
+</details>
 
 ## エージェントをつなぐ
 

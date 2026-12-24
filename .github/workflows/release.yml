@@ -50,7 +50,8 @@ jobs:
       - name: package
         run: |
           set -euo pipefail
-          out=shogunagent-${GITHUB_REF_NAME}-${{ matrix.target }}
+          # A trial run on a branch (workflow_dispatch) publishes nothing; its name can hold a slash.
+          out=shogunagent-${GITHUB_REF_NAME//\//-}-${{ matrix.target }}
           mkdir -p "$out"
           cp target/${{ matrix.target }}/release/{shogun-api,shogun-mcp,shogun} "$out/"
           cp LICENSE README.md SKILL.md "$out/"

@@ -23,7 +23,16 @@ Taking the newest document gets this wrong, because someone opened the old brief
 
 ## Try it
 
+```sh
+curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh
+shogun demo
+```
+
+macOS and Linux (glibc 2.35 or later), arm64 and x86_64. The script checks the download's SHA-256 and puts `shogun` and `shogun-api` in `~/.local/bin`; if that folder is not on your `PATH`, it prints the full command to use. The demo uses synthetic text in a throwaway store, takes about a second and deletes it.
+
 <a id="build-from-source"></a>
+
+<details><summary>Build from source</summary>
 
 ```sh
 git clone https://github.com/Torutesu/Shogunagent.git && cd Shogunagent
@@ -32,10 +41,9 @@ cargo build --release --locked -p shogun-core -p shogun-cli \
 ./target/release/shogun demo
 ```
 
-The build needs Rust, a C/C++ toolchain and a few GB of disk (on Linux also `clang` and `pkg-config`). The demo uses synthetic text in a throwaway store, takes about a second and deletes it.
+The build needs Rust, a C/C++ toolchain and a few GB of disk (on Linux also `clang` and `pkg-config`).
 
-> From release v0.3.0, which is **not published yet**, no build is needed on macOS or Linux:
-> `curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh`
+</details>
 
 ## Connect your agents
 
@@ -234,9 +242,9 @@ Check for an existing `shogunagent` MCP connection first, including one provided
 
 The repository currently describes an unreleased service: npm publication, release assets and hosted deployment are separate steps. Check the repository's release status and the operator's endpoint before relying on either. For local development, follow [the CLI source-build instructions](packages/cli/README.md).
 
-From a source build that includes it, `shogun connect <client>` creates a local store, starts its server and connects claude-code, codex, cursor or claude-desktop with read and write tools. Ask the user first: every connected client can read that whole store until the user limits it (`shogun access <client> own`), and `--auto` (Claude Code only) also saves prompts and final answers to it.
+From release v0.3.0 (`install.sh` in the repository) or a source build, `shogun connect <client>` creates a local store, starts its server and connects claude-code, codex, cursor or claude-desktop with read and write tools. Ask the user first: every connected client can read that whole store until the user limits it (`shogun access <client> own`), and `--auto` (Claude Code only) also saves prompts and final answers to it.
 
-The npm CLI below is separate. It requires trusted `shogun-api` and `shogun-mcp` binaries, an **existing encrypted store** and its matching key. Its single-store server does not create or migrate `memory.db`; a fresh data directory is insufficient. On macOS, an existing ShogunAI app connection is an alternative. Release downloads support Linux x86_64 and arm64; building from source supplies binaries, not a new store.
+The npm CLI below is separate. It requires trusted `shogun-api` and `shogun-mcp` binaries, an **existing encrypted store** and its matching key. Its single-store server does not create or migrate `memory.db`; a fresh data directory is insufficient. On macOS, an existing ShogunAI app connection is an alternative. Release downloads support Linux and, from v0.3.0, macOS (x86_64 and arm64); building from source supplies binaries, not a new store.
 
 Once the npm package and matching release assets are available, and the store prerequisites are satisfied:
 

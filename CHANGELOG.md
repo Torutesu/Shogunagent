@@ -4,6 +4,10 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-25
+
+See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guidance and what was not verified.
+
 ### Added
 
 - `shogun demo`, `start`, `stop`, `connect`, `disconnect` and `mcp`: a local encrypted store and its

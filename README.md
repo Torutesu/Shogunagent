@@ -15,7 +15,16 @@ Taking the newest document gets this wrong, because someone opened the old brief
 
 ## Try it
 
+```sh
+curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh
+shogun demo
+```
+
+macOS and Linux (glibc 2.35 or later), arm64 and x86_64. The script checks the download's SHA-256 and puts `shogun` and `shogun-api` in `~/.local/bin`; if that folder is not on your `PATH`, it prints the full command to use. The demo uses synthetic text in a throwaway store, takes about a second and deletes it.
+
 <a id="build-from-source"></a>
+
+<details><summary>Build from source</summary>
 
 ```sh
 git clone https://github.com/Torutesu/Shogunagent.git && cd Shogunagent
@@ -24,10 +33,9 @@ cargo build --release --locked -p shogun-core -p shogun-cli \
 ./target/release/shogun demo
 ```
 
-The build needs Rust, a C/C++ toolchain and a few GB of disk (on Linux also `clang` and `pkg-config`). The demo uses synthetic text in a throwaway store, takes about a second and deletes it.
+The build needs Rust, a C/C++ toolchain and a few GB of disk (on Linux also `clang` and `pkg-config`).
 
-> From release v0.3.0, which is **not published yet**, no build is needed on macOS or Linux:
-> `curl -fsSL https://raw.githubusercontent.com/Torutesu/Shogunagent/main/install.sh | sh`
+</details>
 
 ## Connect your agents
 
