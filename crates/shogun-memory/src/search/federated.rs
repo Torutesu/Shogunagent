@@ -671,6 +671,20 @@ pub fn search_federated(
         }
     }
 
+    // A read limit is per writer, and only events have one: every derived lane goes, and with it
+    // any cluster, coverage or score that would rest on what the agent may not read.
+    if crate::actor::is_limited() {
+        let ids: Vec<i64> = candidates
+            .values()
+            .filter_map(|c| if let FederatedSourceId::Event(id) = c.source.id { Some(id) } else { None })
+            .collect();
+        let out = crate::event_log::out_of_scope_ids(conn, &ids, crate::actor::current_read())?;
+        candidates.retain(|_, c| {
+            c.source.kind == FederatedSourceKind::Event
+                && matches!(c.source.id, FederatedSourceId::Event(id) if !out.contains(&id))
+        });
+    }
+
     apply_event_fts_ranks(&event_fts_hits, &mut candidates);
     apply_vector_ranks(&warm_hits, RankLane::Warm, cutoff, &mut candidates);
     apply_ranks(&cold.ids, RankLane::Cold, &mut candidates);
@@ -802,6 +816,13 @@ fn scope_hits(
 ) -> Result<(), rusqlite::Error> {
     if scope.unrestricted() {
         return Ok(());
+    }
+    if crate::actor::is_limited() {
+        hits.retain(|hit| {
+            hit.source_kind == FederatedSourceKind::Event
+                && hit.sources.iter().all(|source| source.kind == FederatedSourceKind::Event)
+                && hit.evidence_ids.iter().all(|id| matches!(id, CanonicalEvidenceId::Event(_)))
+        });
     }
     let ids: BTreeSet<i64> = hits
         .iter()

@@ -115,7 +115,7 @@ new tool is a write, `capture.ingest`, for the watcher itself.
 | `context.timeline` / `context.changes` | `memory.search` with `from_ms`/`to_ms`, `memory.get_periods`, `memory.get_events` | No "what changed since T" view over typed state |
 | `context.handoff` | `handoff.create` / `handoff.accept` | — |
 | `context.sources` | `memory.get_events`, `wiki.evidence`, provenance line | — |
-| `context.permissions` | `capture.status`, `capture.set_paused`, `capture_exclusions.get/set`, per-agent bearers | Per-agent read scopes for captured context |
+| `context.permissions` | `capture.status`, `capture.set_paused`, `capture_exclusions.get/set`, per-agent bearers, per-agent read limits by writer (`shogun access`, `acl.limit`) | Limits by project, source or time |
 
 ## Verification
 
@@ -218,8 +218,8 @@ check the cited event before acting on one.
 1. Build and run `shogun-context-watch` on a Mac (first link and first real AX read), then Tests 1-3
    and 6, including CPU and memory over a long run.
 2. Test 5 with a real agent (costs model fees), to measure how often it uses an outdated value.
-3. Per-agent read scopes for captured context, then the management UI (timeline, per-source delete
-   that also removes derived state and index rows, retention).
+3. The management UI (timeline, per-source delete that also removes derived state and index rows,
+   retention).
 
 ## Automatic context in Claude Code
 

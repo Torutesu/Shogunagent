@@ -47,6 +47,7 @@ pub fn needs_admin(path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
     path == "/v1/acl/grant"
         || path == "/v1/acl/revoke"
+        || path == "/v1/acl/limit"
         || path == "/v1/teams"
         || path == "/v1/audit/export"
         || (path.starts_with("/v1/approvals/") && path.ends_with("/decide"))

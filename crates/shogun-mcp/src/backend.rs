@@ -760,6 +760,12 @@ pub trait MemoryBackend: Send + Sync {
         Err("acl_unavailable".to_string())
     }
 
+    /// The writers `actor` is limited to on this principal's store (V109); `None` for no limit. A
+    /// face asks before every call and refuses the call when this fails.
+    fn read_limit(&self, _actor: &shogun_memory::actor::Actor) -> Result<Option<shogun_memory::actor::ReadLimit>, String> {
+        Ok(None)
+    }
+
     /// One page of the audit log in append order for the export (E26): `id > after_id`,
     /// `since_ms <= ts < until_ms`, at most `limit` rows.
     fn audit_page(
@@ -885,6 +891,9 @@ impl<T: MemoryBackend + ?Sized> MemoryBackend for std::sync::Arc<T> {
     }
     fn acl(&self, operation: &crate::governance_api::AclOperation, by: &str) -> Result<serde_json::Value, String> {
         (**self).acl(operation, by)
+    }
+    fn read_limit(&self, actor: &shogun_memory::actor::Actor) -> Result<Option<shogun_memory::actor::ReadLimit>, String> {
+        (**self).read_limit(actor)
     }
     fn approval_ledger(&self, op: crate::remote_approvals::LedgerOp<'_>) -> Result<crate::remote_approvals::LedgerReply, String> {
         (**self).approval_ledger(op)

@@ -52,6 +52,10 @@ pub fn ai_gate(scope: TokenScope, ent: &shogun_agents::entitlement::Entitlements
     if !scope_allows(scope, Tool::TranslateText) {
         return Err(READ_ONLY_TOKEN);
     }
+    // The AI step reads the whole memory in another process, which knows no read limit (V109).
+    if shogun_memory::actor::is_limited() {
+        return Err(SOURCES_WITHHELD);
+    }
     Ok(())
 }
 

@@ -244,7 +244,23 @@ impl ReadScope {
     /// With scratch included, an agent writer of the current call (E18 scratch ACL) reads the
     /// world, its own scratch and the namespaces it holds a grant on ([`crate::acl`]); anyone
     /// else (the owner, a team member, a system job, no call scope) reads every namespace.
+    ///
+    /// An agent under a [`ReadLimit`] gets no row: a table without a writer per row (state, notes,
+    /// summaries) cannot be cut to what it may read. Reads of `event_log` use
+    /// [`Self::event_predicate`], which can.
     pub fn predicate(self, prefix: &str) -> String {
+        if is_limited() {
+            return "0 = 1".to_string();
+        }
+        self.namespace_predicate(prefix)
+    }
+
+    /// [`Self::predicate`] for `event_log`: the namespace, and the writers the call may read.
+    pub fn event_predicate(self, prefix: &str) -> String {
+        format!("({}) AND {}", self.namespace_predicate(prefix), readable_writers(prefix))
+    }
+
+    fn namespace_predicate(self, prefix: &str) -> String {
         if !self.include_scratch {
             return format!("{prefix}namespace = '{WORLD}'");
         }
@@ -257,13 +273,16 @@ impl ReadScope {
     /// Whether every row is in scope (scratch included, and the call's writer is not an agent
     /// restricted by the scratch ACL). Callers use it to skip the scope filter entirely.
     pub fn unrestricted(self) -> bool {
-        self.include_scratch && restricted_reader().is_none()
+        self.include_scratch && restricted_reader().is_none() && !is_limited()
     }
 
     /// Whether a row whose `namespace` column holds `namespace` is in scope, without consulting
     /// grants: for a restricted agent only the world and its own scratch. The SQL
     /// [`Self::predicate`] is the full check.
     pub fn allows(self, namespace: &str) -> bool {
+        if is_limited() {
+            return false;
+        }
         if namespace == WORLD {
             return true;
         }
@@ -281,6 +300,52 @@ impl ReadScope {
 pub fn restricted_reader() -> Option<Actor> {
     let actor = current_write().actor;
     crate::acl::is_restricted(&actor).then_some(actor)
+}
+
+/// The writers whose events an agent may read (V109, [`crate::acl::read_limit`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadLimit {
+    pub writers: Vec<Actor>,
+}
+
+thread_local! {
+    static LIMIT: RefCell<Option<ReadLimit>> = const { RefCell::new(None) };
+}
+
+struct RestoreLimit(Option<ReadLimit>);
+
+impl Drop for RestoreLimit {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        LIMIT.with(|cell| *cell.borrow_mut() = previous);
+    }
+}
+
+/// Run `f` (one call) under `limit`. A limit already in force stays: nothing inside a limited call
+/// can widen it.
+pub fn with_read_limit<T>(limit: Option<ReadLimit>, f: impl FnOnce() -> T) -> T {
+    let previous = LIMIT.with(|cell| cell.borrow().clone());
+    let next = previous.clone().or(limit);
+    LIMIT.with(|cell| *cell.borrow_mut() = next);
+    let _restore = RestoreLimit(previous);
+    f()
+}
+
+/// Whether the call this thread is serving reads under a [`ReadLimit`].
+pub fn is_limited() -> bool {
+    LIMIT.with(|cell| cell.borrow().is_some())
+}
+
+/// The SQL condition on `event_log.actor` for the call's [`ReadLimit`]; true for every row without
+/// one. A row that names no writer (older than V92) is not readable under a limit.
+pub fn readable_writers(prefix: &str) -> String {
+    LIMIT.with(|cell| match cell.borrow().as_ref() {
+        None => "1 = 1".to_string(),
+        Some(limit) => {
+            let writers: Vec<String> = limit.writers.iter().map(|w| crate::acl::sql_literal(w.as_str())).collect();
+            format!("{prefix}actor IN ({})", writers.join(","))
+        }
+    })
 }
 
 /// The context of the call a thread is serving: its writer and its read scope.

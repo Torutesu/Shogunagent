@@ -802,7 +802,7 @@ pub fn rows_for(
                 f.old_value, f.old_value_key, f.quote
            FROM fact_values f JOIN event_log e ON e.id = f.event_id
           WHERE f.subject_key = ?1 AND ({}) ORDER BY e.ts DESC, f.id DESC LIMIT ?2",
-        scope.predicate("e.")
+        scope.event_predicate("e.")
     ))?;
     let mut out = Vec::new();
     for key in keys {

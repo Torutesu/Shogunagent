@@ -254,7 +254,13 @@ impl AppState {
         };
         let token = token.ok_or_else(|| (401, r#"{"error":"unauthorized"}"#.to_string()))?;
         let resolved = resolver.resolve(token)?;
+        let write = WriteContext::new(&resolved.actor, Namespace::World)
+            .map_err(|_| (500, r#"{"error":"invalid_actor"}"#.to_string()))?;
         if let Some(target) = cross.filter(|target| Some(*target) != resolved.principal.as_deref()) {
+            // As a teammate the agent would read as a human, without its own limit (V109).
+            if read_limit_of(resolved.backend.as_ref(), &write.actor)?.is_some() {
+                return Err(read_limited());
+            }
             let other = resolver.cross_read(token, target)?;
             // A teammate is a human of another principal: not restricted by this store's scratch
             // ACL, so the read scope is pinned to the world — never scratch, whatever was asked.
@@ -266,8 +272,6 @@ impl AppState {
                 other.principal,
             ));
         }
-        let write = WriteContext::new(&resolved.actor, Namespace::World)
-            .map_err(|_| (500, r#"{"error":"invalid_actor"}"#.to_string()))?;
         Ok((resolved.backend, CallScope { write, read }, resolved.principal))
     }
 
@@ -462,6 +466,23 @@ async fn handle_mcp(State(state): State<AppState>, req: Request) -> Response {
         .unwrap_or_else(|_| render(500, r#"{"error":"internal"}"#.to_string()))
 }
 
+/// The 403 of a call an agent under a read limit (V109) may not make.
+fn read_limited() -> (u16, String) {
+    let message = crate::source_policy::READ_LIMITED_MESSAGE;
+    (403, serde_json::json!({ "error": crate::source_policy::SOURCE_NOT_ALLOWED, "message": message }).to_string())
+}
+
+/// The read limit `actor` is under. A limit that cannot be read refuses the call: it must never
+/// answer as if there were none.
+fn read_limit_of(
+    backend: &dyn MemoryBackend,
+    actor: &shogun_memory::actor::Actor,
+) -> Result<Option<shogun_memory::actor::ReadLimit>, (u16, String)> {
+    backend
+        .read_limit(actor)
+        .map_err(|_| (503, r#"{"error":"acl_unavailable","message":"The access rules of this store cannot be read right now; retry."}"#.to_string()))
+}
+
 /// `POST /mcp` in multi-principal mode (E2-T2 × E4-T1): one MCP server per request, over the store
 /// of the principal the request's bearer names ([`BackendResolver::resolve`], the resolver REST
 /// uses), writing as that bearer's actor, with the server's one approval queue, remote-approval
@@ -511,6 +532,9 @@ impl crate::mcp_http::McpHandler for PrincipalMcp {
         let Ok(write) = WriteContext::new(&resolved.actor, Namespace::World) else {
             return refuse(-32000, "internal: invalid actor");
         };
+        let Ok(limit) = read_limit_of(resolved.backend.as_ref(), &write.actor) else {
+            return refuse(-32000, "acl_unavailable: the access rules of this store cannot be read right now; retry.");
+        };
         let clock = state.clock.clone();
         let entitlements = state.entitlements.clone();
         let mut server = crate::mcp::McpServer::new(resolved.backend, state.approvals.clone(), move || clock(), move || entitlements())
@@ -522,7 +546,7 @@ impl crate::mcp_http::McpHandler for PrincipalMcp {
             server = server.with_rate_client(crate::rate_limit::ClientKey::token(&token_id));
         }
         shogun_memory::actor::with_call_scope(CallScope { write, read: ReadScope { include_scratch: false } }, || {
-            server.handle_line_as(line, token)
+            shogun_memory::actor::with_read_limit(limit, || server.handle_line_as(line, token))
         })
     }
 }
@@ -795,9 +819,20 @@ async fn handle(State(state): State<AppState>, req: Request) -> Response {
             if let Routed::Read { tool, .. } = &routed {
                 read_tool = Some(*tool);
             }
+            let limit = match tool {
+                Some(tool) => match read_limit_of(backend.as_ref(), &scope.write.actor) {
+                    Ok(Some(_)) if !crate::source_policy::limited_reader_may_call(tool) => {
+                        let (status, body) = read_limited();
+                        return refuse(status, body, Some(request_id.as_str()));
+                    }
+                    Ok(limit) => limit,
+                    Err((status, body)) => return refuse(status, body, Some(request_id.as_str())),
+                },
+                None => None,
+            };
             let write_info = governance::write_info(&routed);
             let actor = scope.write.actor.as_str().to_string();
-            let answered = shogun_memory::actor::with_call_scope(scope, || match routed {
+            let answered = shogun_memory::actor::with_call_scope(scope, || shogun_memory::actor::with_read_limit(limit, || match routed {
                 // E15: the approval summaries, from the queue and the ledger (never the body).
                 Routed::Read { tool: tool @ (crate::memory_api::Tool::ApprovalsList | crate::memory_api::Tool::ApprovalsGet), id } => {
                     governance::approvals_read(&state, backend.as_ref(), tool, id, principal.as_deref())
@@ -995,7 +1030,7 @@ async fn handle(State(state): State<AppState>, req: Request) -> Response {
                 ),
                 // reads/writes/status/errors go through the backend renderer.
                 _ => rest::respond_with(&rreq, &tokens, &ent, backend.as_ref()),
-            });
+            }));
             governance::after_call(
                 &state,
                 backend.as_ref(),

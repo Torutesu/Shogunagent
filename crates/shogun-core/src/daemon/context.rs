@@ -932,7 +932,10 @@ impl Db {
             .into_iter()
             .map(|summary| summary.text)
             .collect::<Vec<_>>();
-        facts.extend(self.inline_memory_for_query(query, FACT_LIMIT));
+        // Facts and frames carry no writer, so an agent under a read limit gets the events alone.
+        if !shogun_memory::actor::is_limited() {
+            facts.extend(self.inline_memory_for_query(query, FACT_LIMIT));
+        }
         ContextPack {
             facts,
             evidence: retrieval.evidence,
@@ -1044,7 +1047,9 @@ impl Db {
         let local_days = local_day_bounds(now);
         let query_plan = shogun_memory::search::plan_memory_query(query, now, local_days);
         let screen_frames =
-            if shogun_memory::search::query_wants_visual_recall(query, now, local_days) {
+            if !shogun_memory::actor::is_limited()
+                && shogun_memory::search::query_wants_visual_recall(query, now, local_days)
+            {
                 self.recall_screen_frames(query, max_hits, excerpt_chars)
             } else {
                 Vec::new()
@@ -1819,7 +1824,7 @@ pub(super) fn context_event_evidence(
         .query_row(
             &format!(
                 "SELECT ts, source, window_title, content FROM event_log WHERE id = ?1 AND {}",
-                shogun_memory::actor::current_read().predicate("")
+                shogun_memory::actor::current_read().event_predicate("")
             ),
             [event_id],
             |row| {

@@ -92,6 +92,13 @@ impl Db {
                 AclOperation::RevokeScratch { grantee, owner_agent } => {
                     Some(acl::revoke_scratch(conn, &agent(grantee)?, &scratch(owner_agent)?).map_err(fault)?)
                 }
+                AclOperation::LimitReads { agent: id, writers: Some(writers) } => {
+                    acl::limit_reads(conn, &agent(id)?, writers, &by, now).map_err(fault)?;
+                    Some(true)
+                }
+                AclOperation::LimitReads { agent: id, writers: None } => {
+                    Some(acl::lift_read_limit(conn, &agent(id)?).map_err(fault)?)
+                }
                 AclOperation::GrantPrincipal { grantee_principal } => {
                     acl::grant_principal(conn, grantee_principal, &by, now).map_err(fault)?;
                     Some(true)
@@ -107,15 +114,17 @@ impl Db {
                 Ok((
                     acl::list_scratch(conn).map_err(|e| e.to_string())?,
                     acl::list_principal(conn).map_err(|e| e.to_string())?,
+                    acl::list_read_limits(conn).map_err(|e| e.to_string())?,
                 ))
             })
             .map_err(|_| "acl_unavailable".to_string())?;
-        let mut out = governance_api::acl_list_json(&lists.0, &lists.1);
+        let mut out = governance_api::acl_list_json(&lists.0, &lists.1, &lists.2);
         if let Some(changed) = changed {
             out["changed"] = Value::Bool(changed);
             out["tool"] = Value::String(
                 match operation {
                     AclOperation::GrantScratch { .. } | AclOperation::GrantPrincipal { .. } => "acl.grant",
+                    AclOperation::LimitReads { .. } => "acl.limit",
                     _ => "acl.revoke",
                 }
                 .to_string(),
@@ -144,8 +153,15 @@ impl Db {
                     "acl_unavailable".to_string()
                 }
             }
-            AclOperation::List => "acl_unavailable".to_string(),
+            AclOperation::LimitReads { agent, .. } if Actor::agent(agent).is_err() => "invalid_agent".to_string(),
+            AclOperation::LimitReads { .. } | AclOperation::List => "acl_unavailable".to_string(),
         }
+    }
+
+    /// The read limit `actor` is under (V109); `None` for no limit.
+    pub fn read_limit(&self, actor: &Actor) -> Result<Option<shogun_memory::actor::ReadLimit>, String> {
+        self.with_conn("acl.read_limit", |conn| acl::read_limit(conn, actor).map_err(|e| e.to_string()))
+            .map_err(|_| "acl_unavailable".to_string())
     }
 
     /// Team: whether `grantee_principal` may read this store's world state.

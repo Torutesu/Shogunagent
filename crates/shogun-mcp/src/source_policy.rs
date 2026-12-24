@@ -332,10 +332,51 @@ pub fn restrict_request(body: &str) -> Result<String, &'static str> {
 pub const ALLOW_IN_APP_ONLY: &str = "invalid sensitive_sources: only the user can allow meeting \
 notes and screen recall, in ShogunAI Settings > Memory API";
 
+/// The tools an agent under a read limit (V109, `shogun_memory::actor::ReadLimit`) may call: those
+/// that answer from events, where every row names its writer and the data layer can leave the rest
+/// out, and those that read no memory. A tool not listed is refused, a new one included: state,
+/// notes, summaries and exports mix writers. `memory.append_note` is refused with them: the agent
+/// could never read its note back, and saving one tells whether the same text is already there.
+/// So is `handoff.create`: it carries reviewed facts alone, and would hand over an empty task.
+pub fn limited_reader_may_call(tool: Tool) -> bool {
+    matches!(
+        tool,
+        Tool::MemorySearch
+            | Tool::MemoryRecall
+            | Tool::MemoryGetContextPack
+            | Tool::MemoryGetEvents
+            | Tool::MemoryReadSession
+            | Tool::MemoryProcessingStatus
+            | Tool::HandoffAccept
+            | Tool::MemoryIngest
+            | Tool::MemoryIngestWebhook
+            | Tool::CaptureIngest
+            | Tool::CaptureStatus
+            | Tool::CaptureExclusionsGet
+            | Tool::ActionsExecute
+            | Tool::ActionsStatus
+            | Tool::PaymentsMandatesList
+            | Tool::PaymentsMandatesRequest
+            | Tool::PaymentsMandatesRevoke
+            | Tool::PaymentsSpend
+    )
+}
+
+/// The sentence for [`SOURCE_NOT_ALLOWED`] when a read limit is the reason.
+pub const READ_LIMITED_MESSAGE: &str = "The user limited which agents' records you may read, and \
+this tool mixes them. Use memory.recall, memory.search and memory.get_events: they return what you \
+may read, and memory.ingest saves. Only the user can change the limit (shogun access).";
+
+/// Why a refused tool was refused.
+pub fn refusal_message() -> &'static str {
+    if shogun_memory::actor::is_limited() { READ_LIMITED_MESSAGE } else { SOURCE_NOT_ALLOWED_MESSAGE }
+}
+
 /// Whether a session with `access` may call `tool` at all. The one predicate the faces apply,
 /// after scope and before anything runs; `tools/list` hides what it refuses.
 pub fn tool_allowed(access: SensitiveSources, tool: Tool) -> bool {
     !(access.is_withheld() && tool_handling(tool) == ToolHandling::Refused)
+        && (!shogun_memory::actor::is_limited() || limited_reader_may_call(tool))
 }
 
 thread_local! {

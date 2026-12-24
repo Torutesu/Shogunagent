@@ -92,7 +92,18 @@ fn read_postings(
     expression: &str,
     bounds: (i64, i64),
 ) -> Result<Postings, rusqlite::Error> {
-    let mut stmt = conn.prepare_cached(sql)?;
+    // Under a read limit the cap must count readable rows: newer rows of other writers would
+    // otherwise fill it and hide every row the agent may see.
+    let limited = crate::actor::is_limited().then(|| {
+        let readable = format!(
+            "AND EXISTS (SELECT 1 FROM event_log e INDEXED BY idx_event_log_actor
+                          WHERE e.id = {table}.rowid AND {writers}) ORDER BY",
+            table = if sql == GRAM_POSTINGS { "event_grams_fts" } else { "event_fts" },
+            writers = crate::actor::readable_writers("e."),
+        );
+        sql.replace("ORDER BY", &readable)
+    });
+    let mut stmt = conn.prepare_cached(limited.as_deref().unwrap_or(sql))?;
     let ids = stmt
         .query_map(
             rusqlite::params![expression, bounds.0, bounds.1, CONCEPT_POSTINGS_CAP as i64],

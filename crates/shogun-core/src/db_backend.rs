@@ -2588,6 +2588,10 @@ impl MemoryBackend for DbBackend {
         self.db.acl(operation, by)
     }
 
+    fn read_limit(&self, actor: &shogun_memory::actor::Actor) -> Result<Option<shogun_memory::actor::ReadLimit>, String> {
+        self.db.read_limit(actor)
+    }
+
     fn approval_ledger(
         &self,
         op: shogun_mcp::remote_approvals::LedgerOp<'_>,

@@ -1,5 +1,5 @@
-//! The user's own local server: `shogun demo`, `start`, `stop`, `connect`, `disconnect`, `mcp` and
-//! `hook` ([`crate::hook`]).
+//! The user's own local server: `shogun demo`, `start`, `stop`, `connect`, `disconnect`, `access`,
+//! `mcp` and `hook` ([`crate::hook`]).
 //!
 //! One encrypted store under `~/.shogunagent`, one `shogun-api` on loopback, one token per
 //! connected client so every write says who made it. Nothing here calls a model, opens an account
@@ -22,12 +22,14 @@ use serde_json::{json, Value};
 
 use crate::http;
 
-pub const VERBS: &[&str] = &["demo", "start", "stop", "connect", "disconnect", "mcp", "hook"];
+pub const VERBS: &[&str] = &["demo", "start", "stop", "connect", "disconnect", "access", "mcp", "hook"];
 /// Clients `connect` can set up, each with its own token (its writes carry its name).
 pub const CONNECTABLE: &[&str] = &["claude-code", "codex", "cursor", "claude-desktop"];
 /// Every token in the store: the connectable clients, any other MCP client, and this CLI.
 const CLIENTS: &[&str] = &["claude-code", "codex", "cursor", "claude-desktop", "other", "cli"];
 const PRINCIPAL: &str = "local";
+/// The operator's credential: only `shogun access` uses it, never a client.
+const ADMIN_TOKEN: &str = "admin.token";
 /// Tried first, so the address stays the same between starts; any free port when it is taken.
 const PREFERRED_PORT: u16 = 7465;
 const START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -44,6 +46,7 @@ pub fn run(args: &[String]) -> ExitCode {
             Verb::Stop => stop(),
             Verb::Connect { client, print, auto } => connect(client, print, auto),
             Verb::Disconnect { client } => disconnect(client),
+            Verb::Access(change) => access(change),
             Verb::Mcp { client } => mcp(client),
             // A hook never fails the turn it runs in: whatever goes wrong, the prompt goes on.
             Verb::Hook => {
@@ -72,8 +75,15 @@ enum Verb {
     Stop,
     Connect { client: &'static str, print: bool, auto: bool },
     Disconnect { client: &'static str },
+    /// `None` lists what each client may read; writers `None` lifts the client's limit.
+    Access(Option<(&'static str, Option<Vec<&'static str>>)>),
     Mcp { client: &'static str },
     Hook,
+}
+
+/// Clients whose reads can be limited: every token but the user's own command line.
+fn limitable() -> &'static [&'static str] {
+    CLIENTS.split_last().map_or(&[], |(_, rest)| rest)
 }
 
 fn known(name: &str, among: &'static [&'static str]) -> Outcome<&'static str> {
@@ -103,6 +113,17 @@ fn parse(args: &[String]) -> Outcome<Verb> {
         }
         ["disconnect", name] => Ok(Verb::Disconnect { client: known(name, CONNECTABLE)? }),
         ["connect" | "disconnect"] => Err(format!("which client? {}", CONNECTABLE.join(", "))),
+        ["access"] => Ok(Verb::Access(None)),
+        ["access", name, readable] => {
+            let client = known(name, limitable())?;
+            let writers = match *readable {
+                "all" => None,
+                "own" => Some(Vec::new()),
+                list => Some(list.split(',').map(|writer| known(writer, CLIENTS)).collect::<Outcome<Vec<_>>>()?),
+            };
+            Ok(Verb::Access(Some((client, writers))))
+        }
+        ["access", ..] => Err("expected `shogun access`, or `shogun access <client> own | all | <client>,<client>`".into()),
         // Never a usage error: exit 2 from a hook would block the user's prompt.
         ["hook", ..] => Ok(Verb::Hook),
         ["mcp"] => Ok(Verb::Mcp { client: "other" }),
@@ -156,7 +177,7 @@ impl Store {
                 self.dir.display()
             ));
         }
-        for name in std::iter::once("db.key".to_string()).chain(CLIENTS.iter().map(|c| token_file(c))) {
+        for name in ["db.key", ADMIN_TOKEN].map(String::from).into_iter().chain(CLIENTS.iter().map(|c| token_file(c))) {
             let path = self.path(&name);
             if !path.exists() {
                 create_secret(&path)?;
@@ -249,6 +270,7 @@ impl Store {
             .env_remove("SHOGUN_DB_KEY")
             .env("SHOGUN_API_PORT", port.to_string())
             .env("SHOGUN_PRINCIPAL_TOKENS", tokens.join(","))
+            .env("SHOGUN_ADMIN_TOKEN", self.secret(ADMIN_TOKEN)?)
             .env("SHOGUN_DB_KEY_LOCAL", self.secret("db.key")?)
             .stdin(Stdio::from(lock))
             .stdout(log)
@@ -410,6 +432,67 @@ fn stop() -> Outcome<()> {
     let store = Store::home()?;
     println!("{}", if store.stop()? { "Stopped. Your store is kept." } else { "Not running." });
     Ok(())
+}
+
+// --- access ----------------------------------------------------------------------------------
+
+/// Show what each client may read, after `change` when there is one.
+fn access(change: Option<(&'static str, Option<Vec<&'static str>>)>) -> Outcome<()> {
+    let store = Store::home()?;
+    let port = store.ensure_running()?;
+    let unreachable = |e: std::io::Error| format!("cannot reach the local server: {}", e.kind());
+    let reply = match &change {
+        None => http::request(port, "GET", "/v1/acl", Some(&store.secret(&token_file("cli"))?), None).map_err(unreachable)?,
+        Some((client, writers)) => {
+            let writers = writers.as_ref().map_or_else(|| json!("all"), |writers| json!(writers));
+            let body = json!({ "principal": PRINCIPAL, "agent": client, "writers": writers }).to_string();
+            http::request(port, "POST", "/v1/acl/limit", Some(&store.secret(ADMIN_TOKEN)?), Some(&body)).map_err(unreachable)?
+        }
+    };
+    let value: Value = serde_json::from_str(&reply.body).unwrap_or(Value::Null);
+    // A server from before this command knows neither the operator's token nor the limits. Saying
+    // "everything" for it would be right today and wrong after a downgrade, so it says so instead.
+    if matches!(reply.status, 401 | 403 | 404) || (reply.status == 200 && !value["read_limits"].is_array()) {
+        return Err("the running server is from an older version. Run `shogun stop`, then this command again".into());
+    }
+    if reply.status != 200 {
+        return Err(format!("the server answered HTTP {} {}", reply.status, value["error"]));
+    }
+    for line in access_lines(&value["read_limits"]) {
+        println!("{line}");
+    }
+    println!("\nThis limits what a client reads through ShogunAgent, from its next call on. It is not a sandbox: a program");
+    println!("that can run commands or read files as you can still use `shogun` or the files in the store's folder.");
+    Ok(())
+}
+
+fn access_lines(limits: &Value) -> Vec<String> {
+    let rows = limits.as_array().cloned().unwrap_or_default();
+    limitable()
+        .iter()
+        .map(|client| {
+            let agent = format!("agent:{client}");
+            let readable = match rows.iter().find(|row| row["agent"] == agent.as_str()) {
+                None => "everything".to_string(),
+                Some(row) => {
+                    let others: Vec<&str> = row["writers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|writer| *writer != agent)
+                        .map(|writer| writer.strip_prefix("agent:").unwrap_or(writer))
+                        .collect();
+                    if others.is_empty() {
+                        "only what it saved".to_string()
+                    } else {
+                        format!("what it saved, and what {} saved", others.join(", "))
+                    }
+                }
+            };
+            format!("{client:<16}reads {readable}")
+        })
+        .collect()
 }
 
 // --- connect ---------------------------------------------------------------------------------

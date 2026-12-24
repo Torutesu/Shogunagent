@@ -625,6 +625,12 @@ fn parse_command(positionals: &[String]) -> Result<Command, CliError> {
                     shogun_mcp::governance_api::acl_change(&value, op == "grant").map_err(CliError::BadInput)?;
                     Ok(Command::Acl(if op == "grant" { AclCommand::Grant { body } } else { AclCommand::Revoke { body } }))
                 }
+                Some("limit") => {
+                    let body = json_body("limit")?;
+                    let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| CliError::BadInput("bad JSON".into()))?;
+                    shogun_mcp::governance_api::acl_limit(&value).map_err(CliError::BadInput)?;
+                    Ok(Command::Acl(AclCommand::Limit { body }))
+                }
                 Some("teams") => Ok(Command::Acl(AclCommand::Teams)),
                 Some("team") => Ok(Command::Acl(AclCommand::SetTeam { body: json_body("team")? })),
                 Some(other) => Err(CliError::UnknownSubcommand { command: "acl", got: other.to_string() }),
@@ -2464,6 +2470,10 @@ mod tests {
         assert_eq!((tool, c.path.as_str()), (None, "/v1/acl/grant"));
         assert!(crate::port::needs_admin(&c.path));
         assert!(parse(&v(&["acl", "grant", r#"{"grantee":"agent:a","agent":"a"}"#])).is_err());
+        let (tool, c) = call(&["acl", "limit", r#"{"agent":"b","writers":["a"]}"#]);
+        assert_eq!((tool, c.path.as_str()), (None, "/v1/acl/limit"));
+        assert!(crate::port::needs_admin(&c.path));
+        assert!(parse(&v(&["acl", "limit", r#"{"agent":"b"}"#])).is_err());
         let (_, c) = call(&["acl", "team", r#"{"tenant":"acme","team":"ops","members":["alice"]}"#]);
         assert_eq!((c.method, c.path.as_str()), ("POST", "/v1/teams"));
     }

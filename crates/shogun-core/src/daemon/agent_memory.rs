@@ -157,21 +157,22 @@ fn recent_thread_bodies(
     thread_key: Option<&str>,
 ) -> Result<Vec<(String, String)>, rusqlite::Error> {
     let limit = i64::try_from(NEAR_DUP_RECENT_ROWS).unwrap_or(i64::MAX);
+    let writers = shogun_memory::actor::readable_writers("");
     let rows = match thread_key {
         Some(thread_key) => {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT content_hash, content FROM event_log
-                 WHERE source = ?1 AND namespace = ?2 AND thread_key = ?3
-                 ORDER BY id DESC LIMIT ?4",
-            )?;
+                 WHERE source = ?1 AND namespace = ?2 AND thread_key = ?3 AND {writers}
+                 ORDER BY id DESC LIMIT ?4"
+            ))?;
             let rows = stmt.query_map(params![EVENT_SOURCE, namespace, thread_key, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<Vec<_>, _>>()?
         }
         None => {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT content_hash, content FROM event_log
-                 WHERE source = ?1 AND namespace = ?2 ORDER BY id DESC LIMIT ?3",
-            )?;
+                 WHERE source = ?1 AND namespace = ?2 AND {writers} ORDER BY id DESC LIMIT ?3"
+            ))?;
             let rows = stmt.query_map(params![EVENT_SOURCE, namespace, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<Vec<_>, _>>()?
         }

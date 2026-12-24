@@ -287,6 +287,7 @@ pub fn to_call(command: &Command, include_low: bool) -> Option<HttpCall> {
             crate::command::AclCommand::List => get("/v1/acl".into()),
             crate::command::AclCommand::Grant { body } => post("/v1/acl/grant".into(), body.clone()),
             crate::command::AclCommand::Revoke { body } => post("/v1/acl/revoke".into(), body.clone()),
+            crate::command::AclCommand::Limit { body } => post("/v1/acl/limit".into(), body.clone()),
             crate::command::AclCommand::Teams => get("/v1/teams".into()),
             crate::command::AclCommand::SetTeam { body } => post("/v1/teams".into(), body.clone()),
         },

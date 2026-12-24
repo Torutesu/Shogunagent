@@ -10,13 +10,15 @@
 //! | audit.list     | `audit.list`   | `GET /v1/audit?since_ms=&limit=`       | `shogun audit [--since-ms N] [--limit N]` |
 //! | acl.list       | `acl.list`     | `GET /v1/acl`                          | `shogun acl list`           |
 //! | acl.grant      | — (never)      | `POST /v1/acl/grant` (admin)           | `shogun acl grant <json>` (admin) |
+//! | acl.limit      | — (never)      | `POST /v1/acl/limit` (admin)           | `shogun acl limit <json>` (admin) |
 //! | acl.revoke     | — (never)      | `POST /v1/acl/revoke` (admin)          | `shogun acl revoke <json>` (admin) |
 //!
 //! Deciding and granting are a human's or an operator's: they are not tools an agent can call,
 //! and the REST routes refuse an agent's bearer.
 
 use serde_json::{json, Value};
-use shogun_memory::acl::{PrincipalGrant, ScratchAccess, ScratchGrant};
+use shogun_memory::acl::{PrincipalGrant, ReadLimitRow, ScratchAccess, ScratchGrant};
+use shogun_memory::actor::Actor;
 use shogun_memory::audit::{AuditEntry, AuditRecord, MAX_LIST};
 
 /// `audit.list` arguments.
@@ -80,6 +82,33 @@ pub enum AclOperation {
     /// Let `grantee_principal` (same team) read this principal's world state.
     GrantPrincipal { grantee_principal: String },
     RevokePrincipal { grantee_principal: String },
+    /// `acl.limit`: let `agent` read only its own events and those of `writers`; `None` lifts it.
+    LimitReads { agent: String, writers: Option<Vec<Actor>> },
+}
+
+/// Parse an `acl.limit` body: `{"agent":"cursor","writers":["codex"]}` (its own events are always
+/// included, so `[]` is "its own only") or `{"agent":"cursor","writers":"all"}` to lift the limit.
+/// A bare writer is an agent id; `connector:gmail` or `human:owner` is taken as written.
+pub fn acl_limit(body: &Value) -> Result<AclOperation, String> {
+    let agent = body["agent"]
+        .as_str()
+        .and_then(agent_id)
+        .ok_or_else(|| "invalid_agent: agent must be an agent id (agent:<id>).".to_string())?;
+    let invalid = || "invalid_writers: writers must be a list of writer ids, or \"all\".".to_string();
+    let writers = match &body["writers"] {
+        Value::String(all) if all == "all" => None,
+        Value::Array(list) => Some(
+            list.iter()
+                .map(|writer| {
+                    let id = writer.as_str().ok_or_else(invalid)?;
+                    let parsed = if id.contains(':') { Actor::parse(id) } else { Actor::agent(id) };
+                    parsed.map_err(|_| invalid())
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => return Err(invalid()),
+    };
+    Ok(AclOperation::LimitReads { agent, writers })
 }
 
 fn agent_id(raw: &str) -> Option<String> {
@@ -139,7 +168,7 @@ pub fn acl_change(body: &Value, grant: bool) -> Result<AclOperation, String> {
 }
 
 /// The `acl.list` result.
-pub fn acl_list_json(scratch: &[ScratchGrant], principals: &[PrincipalGrant]) -> Value {
+pub fn acl_list_json(scratch: &[ScratchGrant], principals: &[PrincipalGrant], limits: &[ReadLimitRow]) -> Value {
     json!({
         "tool": "acl.list",
         "scratch": scratch.iter().map(|g| json!({
@@ -154,6 +183,12 @@ pub fn acl_list_json(scratch: &[ScratchGrant], principals: &[PrincipalGrant]) ->
             "scope": g.scope,
             "granted_by": g.granted_by,
             "granted_at": g.granted_at,
+        })).collect::<Vec<_>>(),
+        "read_limits": limits.iter().map(|l| json!({
+            "agent": l.agent,
+            "writers": l.writers,
+            "set_by": l.set_by,
+            "set_at": l.set_at,
         })).collect::<Vec<_>>(),
     })
 }
@@ -232,6 +267,24 @@ mod tests {
         assert!(acl_change(&json!({"grantee":"a","agent":"a"}), true).is_err());
         assert!(acl_change(&json!({"grantee":"b","agent":"a","access":"admin"}), true).is_err());
         assert!(acl_change(&json!({"kind":"world"}), true).is_err());
+    }
+
+    #[test]
+    fn limit_bodies() {
+        let limit = |body: Value| acl_limit(&body);
+        let AclOperation::LimitReads { agent, writers: Some(writers) } =
+            limit(json!({"agent":"agent:cursor","writers":["codex","connector:gmail"]})).unwrap()
+        else {
+            panic!("a limit");
+        };
+        assert_eq!(agent, "cursor");
+        assert_eq!(writers.iter().map(Actor::as_str).collect::<Vec<_>>(), ["agent:codex", "connector:gmail"]);
+        assert_eq!(limit(json!({"agent":"cursor","writers":"all"})).unwrap(), AclOperation::LimitReads { agent: "cursor".into(), writers: None });
+        // A missing or malformed list never reads as "all".
+        for bad in [json!({"agent":"cursor"}), json!({"agent":"cursor","writers":null}), json!({"agent":"cursor","writers":"codex"}),
+                    json!({"agent":"cursor","writers":[1]}), json!({"writers":[]})] {
+            assert!(limit(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

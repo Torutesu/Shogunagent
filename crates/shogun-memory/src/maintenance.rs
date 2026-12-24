@@ -2788,6 +2788,9 @@ mod tests {
             // V101 access grants: who may read or write which namespace (settings, no content).
             "scratch_acl",
             "principal_grants",
+            // V109: whose events an agent may read (settings, no content). Kept, so deleting
+            // everything never widens an agent's access.
+            "read_limits",
             "chat_state",
             "dictionary_autoadd_secret",
             "dictionary_autoadd_settings",

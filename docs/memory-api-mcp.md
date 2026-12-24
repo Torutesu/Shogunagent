@@ -406,8 +406,9 @@ The sidecar's approval decision API (`crates/shogun-mcp/src/remote_approvals.rs`
 | `GET /v1/audit?since_ms=&limit=` · MCP `audit.list` · `shogun audit` | any agent key (read) | the principal's audit log |
 | `GET /v1/audit/export?since_ms=&until_ms=&format=jsonl\|csv[&principal=]` · `shogun audit export [--since-ms N] [--until-ms N] [--format jsonl\|csv] [--principal P] [--out FILE]` | the operator only (`SHOGUN_ADMIN_TOKEN`; never an MCP tool: a human-only operation) | the hash-chained audit export (E26), streamed |
 | `shogun audit verify <file>` | anyone holding the file (offline) | recompute an export's chain |
-| `GET /v1/acl` · MCP `acl.list` · `shogun acl list` | any agent key (read) | scratch and Team grants |
+| `GET /v1/acl` · MCP `acl.list` · `shogun acl list` | any agent key (read) | scratch and Team grants, read limits |
 | `POST /v1/acl/grant`, `/v1/acl/revoke` · `shogun acl grant\|revoke <json>` | the operator only | change a grant |
+| `POST /v1/acl/limit` · `shogun acl limit <json>` · local store: `shogun access` | the operator only | set or lift an agent's read limit |
 | `GET`/`POST /v1/teams` · `shogun acl teams\|team <json>` | the operator only (multi-principal) | define teams |
 
 - **Decision token.** `sat1.<base64url(claims)>.<base64url(HMAC-SHA256)>` over
@@ -460,6 +461,23 @@ The sidecar's approval decision API (`crates/shogun-mcp/src/remote_approvals.rs`
   the world; another agent's scratch is invisible (search, lists, GET by id, `/memories` files)
   unless the operator granted `read` or `write`. Enforced in the data layer (`ReadScope`,
   `scratch_files`, `event_log` writes); a request body cannot name another agent as its writer.
+- **Read limit** (V109 `read_limits`): `{"agent":"cursor","writers":["codex"]}` lets `cursor` read
+  only the events written by itself and `codex`; `"writers":[]` leaves its own, `"writers":"all"`
+  lifts the limit. No limit is the default: the agent reads the whole `world`. In multi-principal
+  mode the body also names the `principal`. It holds from the agent's next call.
+  - Applied in the event queries, so hidden rows take no result places and a hidden id answers like
+    one that does not exist. An event without a recorded writer (before V92) is hidden.
+  - Commitments, people, projects, notes, summaries, wiki pages, screens and exports carry no
+    writer per source, so a limited agent gets none of them. It may call `memory.recall`,
+    `memory.search`, `memory.get_context_pack`, `memory.get_events`, `memory.read_session`,
+    `memory.processing_status`, the ingest tools, `handoff.accept`, `actions.execute`,
+    `actions.status`, `capture.status`, `capture_exclusions.get` and `payments.*`. Any other tool,
+    a new one included, is `403 source_not_allowed` and missing from `tools/list`. `memory.recall`
+    adds `"read_limited": true`, because an empty `items` then does not mean there is nothing.
+  - Its saves deduplicate only against rows it may read. A store whose limits cannot be read
+    refuses the call (`503 acl_unavailable`).
+  - It covers reads through this server. It does not confine a process that holds another client's
+    token, the operator's credential or the store's key.
 - **Team** (multi-principal): `?principal=<other>` on a read reaches a teammate's store only when
   both are on one team (`teams.json` under the principal root) and the teammate granted
   `world_read` in its own file (V101 `principal_grants`). World rows only, never scratch or a
