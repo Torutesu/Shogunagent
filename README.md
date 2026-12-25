@@ -44,7 +44,7 @@ shogun connect claude-code --auto
 shogun connect codex
 ```
 
-`connect` starts your local server, creates your store in `~/.shogunagent` and adds ShogunAgent to the client. Also: `cursor`, `claude-desktop`. `shogun disconnect <client>` undoes it.
+`connect` starts your local server, creates your store in `~/.shogunagent` and adds ShogunAgent to the client. Also: `cursor`, `claude-desktop`. `shogun disconnect <client>` undoes it. To update, run the install script again: your store is kept, and the running server is replaced the next time a client uses it.
 
 | | What happens |
 |---|---|
@@ -69,17 +69,17 @@ Today this covers deadlines and submission formats, in English and Japanese, by 
 
 ## What is available
 
-Availability checked on **28 October 2026**. This is a local developer preview; source availability, published artifacts and hosted services are separate milestones.
+As of `v0.3.0`. This is a local developer preview; source availability, published artifacts and hosted services are separate milestones.
 
 | Path | Available now | Start here |
 |---|---|---|
 | Source build | Rust engine on Linux and macOS; latest onboarding scripts live in this checkout | [Try it](#try-it) |
-| Linux binaries | `v0.1.0` archives and SHA-256 files for x86_64 and ARM64; require **glibc 2.39+** | [Download the release](https://github.com/Torutesu/Shogunagent/releases/tag/v0.1.0); verify its checksum before extracting |
-| Container | Public `ghcr.io/torutesu/shogunagent:v0.1.0`, Linux AMD64 and ARM64; anonymous access verified | `docker pull ghcr.io/torutesu/shogunagent:v0.1.0`, then [deployment configuration](deploy/README.md) |
+| Binaries | `v0.3.0` archives and SHA-256 files for macOS and Linux (**glibc 2.35+**), arm64 and x86_64. Not notarized by Apple | The [install script](#try-it), or [download the release](https://github.com/Torutesu/Shogunagent/releases/tag/v0.3.0) and verify its checksum |
+| Container | Public `ghcr.io/torutesu/shogunagent:v0.3.0`, Linux AMD64 and ARM64 | `docker pull ghcr.io/torutesu/shogunagent:v0.3.0`, then [deployment configuration](deploy/README.md) |
 | CLI and SDK packages | Code is available; npm `shogunagent`, npm `@shogunagent/sdk` and PyPI `shogunagent` are **not published** | Use the source guides linked below; `npx`/`pip` are not the current install path |
 | Hosted API and integrations | Gateway, billing and connector implementations are in the repository; public hosted access is not verified | Operator configuration and provider credentials are required; a configured hostname is not a live service |
 
-The release is pinned to an older source revision than current `main`; newer bridge and walkthrough scripts require a checkout. There are no published macOS or Windows binaries. macOS users can build from source; Windows setup is not covered here. The separate [ShogunAI Mac app](docs/MIGRATION.md) provides device capture; this server does not capture your screen or meetings.
+The bridge and walkthrough scripts require a checkout. There is no Windows build; use WSL. The separate [ShogunAI Mac app](docs/MIGRATION.md) provides device capture; this server does not capture your screen or meetings.
 
 ## Other ways to connect
 

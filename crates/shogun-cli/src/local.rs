@@ -9,6 +9,10 @@
 //! an advisory lock on `server.lock` for as long as it lives (the locked file is its stdin, so the
 //! kernel drops the lock when the process ends, however it ends), and the port is recorded only
 //! after that process answered. Lock free means not running; the recorded port is then ignored.
+//! A launcher that dies in between leaves `starting`, from which the next one takes the port.
+//!
+//! **After an update** the running server is replaced: `build` says which file it was started from,
+//! and the same path with another size or time is a new version.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, Read, Write};
@@ -33,6 +37,8 @@ const ADMIN_TOKEN: &str = "admin.token";
 /// Tried first, so the address stays the same between starts; any free port when it is taken.
 const PREFERRED_PORT: u16 = 7465;
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long another process gets to record the port of the server it started.
+const LAUNCHER_GRACE: Duration = Duration::from_secs(1);
 /// Largest JSON-RPC message the stdio bridge forwards.
 const MAX_MESSAGE: u64 = 8 * 1024 * 1024;
 
@@ -151,11 +157,28 @@ pub(crate) struct Store {
     /// Whether the server outlives the terminal that started it. The demo's does not: Ctrl+C
     /// ends both.
     detached: bool,
+    /// When whoever waits for this gives up (the hook, which holds up the user's prompt).
+    until: Option<Instant>,
 }
 
 impl Store {
     pub(crate) fn home() -> Outcome<Self> {
-        Ok(Self { dir: home_dir()?, detached: true })
+        Ok(Self { dir: home_dir()?, detached: true, until: None })
+    }
+
+    /// The store, for a caller that gives up after `limit`.
+    pub(crate) fn home_within(limit: Duration) -> Outcome<Self> {
+        Ok(Self { until: Some(Instant::now() + limit), ..Self::home()? })
+    }
+
+    /// `limit` from now, or when the caller gives up.
+    fn deadline(&self, limit: Duration) -> Instant {
+        let at = Instant::now() + limit;
+        self.until.map_or(at, |until| until.min(at))
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.path(name)).ok().map(|text| text.trim().to_string())
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
@@ -221,33 +244,68 @@ impl Store {
         if !self.path("server.lock").is_file() || self.lock().ok()?.1 {
             return None;
         }
-        std::fs::read_to_string(self.path("port")).ok()?.trim().parse().ok().filter(|port| *port != 0)
+        self.read("port")?.parse().ok().filter(|port| *port != 0)
+    }
+
+    /// The port of a server whose launcher ended before recording it, once that server answers.
+    fn adopt(&self) -> Option<u16> {
+        let port: u16 = self.read("starting")?.parse().ok()?;
+        http::request_within(port, "GET", "/v1/status", None, None, &[], Duration::from_secs(1)).ok().filter(|r| r.status != 0)?;
+        // Ours is still alive, so the port is its own: it ends when it cannot have it.
+        if self.lock().ok()?.1 {
+            return None;
+        }
+        write_private(&self.path("port"), &port.to_string()).ok()?;
+        Some(port)
     }
 
     /// The port of the server, started when it is not running.
     pub(crate) fn ensure_running(&self) -> Outcome<u16> {
         self.initialize()?;
-        let deadline = Instant::now() + START_TIMEOUT;
+        let asked = Instant::now();
+        let deadline = self.deadline(START_TIMEOUT);
+        let mut replaced: Option<u32> = None;
         loop {
             let (lock, free) = self.lock()?;
             if free {
                 return self.spawn(lock);
             }
             drop(lock);
-            // Running, or another client is starting it right now.
+            // Read in the order opposite to `spawn`'s writes, so they are of one server.
+            let pid = self.pid();
+            let build = self.read("build");
             if let Some(port) = self.port() {
-                return Ok(port);
+                if !outdated(build.as_deref(), &server_binary().map(|b| build_of(&b)).unwrap_or_default()) {
+                    return Ok(port);
+                }
+                // Updated since it started. Told once; the loop starts the new one when it is gone.
+                if pid.is_some() && pid != replaced {
+                    replaced = pid;
+                    pid.map(terminate);
+                }
+            } else if asked.elapsed() > LAUNCHER_GRACE {
+                // Another client is starting it right now, or was and is gone.
+                if let Some(port) = self.adopt() {
+                    return Ok(port);
+                }
             }
             if Instant::now() > deadline {
-                return Err(format!("the server did not finish starting. See {}", self.path("server.log").display()));
+                return Err(format!(
+                    "the server did not finish starting. Run `shogun stop`, then try again. See {}",
+                    self.path("server.log").display()
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
     fn spawn(&self, lock: File) -> Outcome<u16> {
-        let _ = std::fs::remove_file(self.path("port"));
+        // The process id too: after a restart of the machine it may be anyone's.
+        for name in ["port", "starting", "build", "pid"] {
+            let _ = std::fs::remove_file(self.path(name));
+        }
         let binary = server_binary()?;
+        let build = build_of(&binary);
         let port = free_port()?;
         let log = OpenOptions::new()
             .create(true)
@@ -266,6 +324,7 @@ impl Store {
             .arg("--multi")
             .arg(self.path("principals"))
             .args(["--key-provider", "env"])
+            .current_dir(&self.dir)
             .env_remove("SHOGUN_API_TOKEN")
             .env_remove("SHOGUN_DB_KEY")
             .env("SHOGUN_API_PORT", port.to_string())
@@ -280,8 +339,10 @@ impl Store {
             command.process_group(0);
         }
         let mut child = command.spawn().map_err(|e| format!("cannot start {}: {}", binary.display(), e.kind()))?;
+        write_private(&self.path("starting"), &port.to_string())?;
         write_private(&self.path("pid"), &child.id().to_string())?;
-        let deadline = Instant::now() + START_TIMEOUT;
+        write_private(&self.path("build"), &build)?;
+        let deadline = self.deadline(START_TIMEOUT);
         loop {
             if let Ok(Some(_)) = child.try_wait() {
                 return Err(format!("the server stopped while starting. See {}", self.path("server.log").display()));
@@ -290,8 +351,11 @@ impl Store {
                 break;
             }
             if Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
+                if self.until.is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                // Otherwise it goes on starting, for the next call.
                 return Err(format!("the server did not answer. See {}", self.path("server.log").display()));
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -302,21 +366,28 @@ impl Store {
             return Err("another program took the server's port. Try again".into());
         }
         write_private(&self.path("port"), &port.to_string())?;
+        let _ = std::fs::remove_file(self.path("starting"));
         Ok(port)
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.read("pid")?.parse().ok().filter(|pid| *pid > 1)
     }
 
     /// Stop the server; `false` when none was running.
     fn stop(&self) -> Outcome<bool> {
-        if !self.path("server.lock").is_file() || self.lock()?.1 {
+        if !self.path("server.lock").is_file() {
             return Ok(false);
         }
-        let pid = std::fs::read_to_string(self.path("pid"))
-            .ok()
-            .and_then(|pid| pid.trim().parse::<u32>().ok())
-            .filter(|pid| *pid > 1)
-            .ok_or("the running server's process id is not recorded")?;
-        let sent = Command::new("kill").arg(pid.to_string()).stderr(Stdio::null()).status();
-        if !sent.is_ok_and(|status| status.success()) {
+        // Another `shogun` holds the lock for an instant when it looks; a server keeps it.
+        for _ in 0..4 {
+            if self.lock()?.1 {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let pid = self.pid().ok_or("the running server's process id is not recorded")?;
+        if !terminate(pid) {
             return Err(format!("cannot stop process {pid}"));
         }
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -326,18 +397,46 @@ impl Store {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+        let _ = std::fs::remove_file(self.path("pid"));
         Ok(true)
     }
 
     pub(crate) fn call(&self, port: u16, client: &str, path: &str, body: &Value) -> Outcome<Value> {
         let token = self.secret(&token_file(client))?;
-        let reply = http::request(port, "POST", path, Some(&token), Some(&body.to_string()))
+        let limit = self.deadline(http::read_timeout_for(path)).saturating_duration_since(Instant::now());
+        if limit.is_zero() {
+            return Err("the local server is slow; gave up".into());
+        }
+        let reply = http::request_within(port, "POST", path, Some(&token), Some(&body.to_string()), &[], limit)
             .map_err(|e| format!("cannot reach the local server: {}", e.kind()))?;
         let value: Value = serde_json::from_str(&reply.body).unwrap_or(Value::Null);
         if reply.status != 200 {
             return Err(format!("{path} answered HTTP {} {}", reply.status, value["error"]));
         }
         Ok(value)
+    }
+}
+
+/// Ask a process to end.
+fn terminate(pid: u32) -> bool {
+    Command::new("kill").arg(pid.to_string()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+}
+
+/// Which file a server is started from: its size, its time and its path.
+fn build_of(binary: &Path) -> String {
+    let info = std::fs::metadata(binary).ok();
+    let time = info.as_ref().and_then(|i| i.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    format!("{} {} {}", info.map_or(0, |i| i.len()), time.map_or(0, |t| t.as_nanos()), binary.display())
+}
+
+/// Whether the server started from `running` was replaced on disk by `now`. Another path is another
+/// installation, used in turn with this one: not newer, and no reason to restart.
+fn outdated(running: Option<&str>, now: &str) -> bool {
+    let path = |build: &str| build.splitn(3, ' ').nth(2).map(str::to_string);
+    match running {
+        Some(running) => running != now && path(running) == path(now) && !now.starts_with("0 "),
+        // Started by a version that did not record it.
+        None => !now.is_empty(),
     }
 }
 
@@ -373,12 +472,16 @@ fn create_secret(path: &Path) -> Outcome<()> {
 
 /// Replace a small file in one step.
 pub(crate) fn write_private(path: &Path, text: &str) -> Outcome<()> {
+    write_with_mode(path, text, 0o600)
+}
+
+fn write_with_mode(path: &Path, text: &str, mode: u32) -> Outcome<()> {
     let aside = path.with_extension(format!("tmp-{}", std::process::id()));
     let result = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .mode(mode)
         .open(&aside)
         .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all()))
         .and_then(|()| std::fs::rename(&aside, path));
@@ -387,9 +490,12 @@ pub(crate) fn write_private(path: &Path, text: &str) -> Outcome<()> {
 
 fn server_binary() -> Outcome<PathBuf> {
     if let Some(path) = std::env::var_os("SHOGUN_API_BIN").filter(|p| !p.is_empty()) {
-        return Ok(PathBuf::from(path));
+        return PathBuf::from(&path).canonicalize().map_err(|e| format!("SHOGUN_API_BIN: {}", e.kind()));
     }
-    let exe = std::env::current_exe().and_then(|exe| exe.canonicalize()).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Linux says so when an update replaced the file of this running process.
+    let exe = exe.to_str().and_then(|path| path.strip_suffix(" (deleted)")).map_or(exe.clone(), PathBuf::from);
+    let exe = exe.canonicalize().map_err(|e| format!("cannot find {}: {}", exe.display(), e.kind()))?;
     let beside = exe.with_file_name("shogun-api");
     if beside.is_file() {
         return Ok(beside);
@@ -419,12 +525,33 @@ pub fn existing() -> Option<Outcome<(u16, String)>> {
     Some(store.ensure_running().and_then(|port| Ok((port, store.secret(&token_file("cli"))?))))
 }
 
+/// `offered` when it is this store's operator token (it is never sent to a server it is not for).
+pub fn operator_token(offered: Option<String>) -> Option<String> {
+    let own = Store::home().ok()?.secret(ADMIN_TOKEN).ok()?;
+    offered.filter(|token| *token == own)
+}
+
+/// What to do when an operator's command had no token.
+pub fn operator_hint() -> String {
+    let path = home_dir().map_or_else(|_| "~/.shogunagent".into(), |dir| dir.display().to_string()) + "/" + ADMIN_TOKEN;
+    format!("This decides as you, the owner, so it needs the operator token. Set it for this one command:\n  SHOGUN_ADMIN_TOKEN=\"$(cat {})\" shogun …", shell_quote(&path))
+}
+
+/// How the user can type this command: `shogun` when PATH finds this one, else its full path.
+fn typed() -> String {
+    let Ok(exe) = std::env::current_exe() else { return "shogun".into() };
+    let real = |path: &Path| path.canonicalize().ok();
+    let found = std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("shogun")).find(|file| file.is_file()));
+    if found.is_some_and(|found| real(&found) == real(&exe)) { "shogun".into() } else { shell_quote(&exe.to_string_lossy()) }
+}
+
 fn start() -> Outcome<()> {
     let store = Store::home()?;
     let port = store.ensure_running()?;
     println!("Running at http://127.0.0.1:{port} (this machine only)");
     println!("Encrypted store: {}. Back up db.key: nothing else opens it.", store.dir.display());
-    println!("\nNext: shogun connect {}", CONNECTABLE.join(" | "));
+    println!("\nNext: {} connect {}", typed(), CONNECTABLE.join(" | "));
     Ok(())
 }
 
@@ -579,15 +706,22 @@ fn change_config(path: &Path, change: impl Fn(Option<&str>) -> Outcome<Option<St
         return Ok(());
     };
     if let Some(dir) = path.parent() {
+        if !dir.exists() {
+            println!("Note: {} did not exist. Is the client installed on this machine?", dir.display());
+        }
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
     }
     if let Some(current) = &current {
+        // The first one is the user's own; a later one would hold our entry.
         let backup = path.with_extension("json.before-shogun");
-        write_private(&backup, current)?;
-        println!("Previous settings kept in {}", backup.display());
+        if !backup.exists() {
+            write_private(&backup, current)?;
+            println!("Previous settings kept in {}", backup.display());
+        }
     }
-    // Through a link (dotfiles), so the link stays a link.
-    write_private(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()), &text)?;
+    // Through a link (dotfiles), so the link stays a link, and as readable as it was.
+    let mode = std::fs::metadata(path).map_or(0o600, |info| info.permissions().mode() & 0o777);
+    write_with_mode(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()), &text, mode)?;
     println!("Changed {}", path.display());
     Ok(())
 }
@@ -620,29 +754,39 @@ fn connect(client: &str, print: bool, auto: bool) -> Outcome<()> {
         return Ok(());
     }
     Store::home()?.ensure_running()?;
+    let again = format!("{} connect {client}{}", typed(), if auto { " --auto" } else { "" });
+    // First: they work without the client's own command.
+    if auto {
+        change_config(&hook_settings()?, |current| crate::hook::with_hooks(current, &hook))?;
+    }
     if let Some(words) = command {
+        // An earlier entry may name a moved binary or another store, and a client may refuse a name
+        // it has. Nothing to remove is fine.
+        if let Some(remove) = remove_command(client) {
+            let _ = Command::new(remove[0]).args(&remove[1..]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
         let shown = words.iter().map(|w| shell_quote(w)).collect::<Vec<_>>().join(" ");
         println!("Running: {shown}");
+        let part = if auto { "Automatic context is on, but the tools are not connected: " } else { "" };
         match Command::new(&words[0]).args(&words[1..]).status() {
             Ok(status) if status.success() => {}
-            // Claude Code refuses a name it already has; with --auto the hooks are still to do.
-            Ok(_) if auto => println!("(already connected, or `{} mcp list` says why not)", words[0]),
-            Ok(_) => return Err(format!("{} did not accept it (already added? `{} mcp list` shows it)", words[0], words[0])),
-            Err(_) => return Err(format!("`{}` is not installed or not on PATH. Install it, then run the line above", words[0])),
+            Ok(_) => return Err(format!("{part}{} did not accept it (see above). Then run `{again}` again", words[0])),
+            Err(_) => {
+                return Err(format!("{part}`{}` is not installed or not on PATH. Fix that, then run `{again}` again", words[0]))
+            }
         }
     } else {
         let entry = json_entry(&exe, &args, home.as_deref());
         change_config(&config_file(client)?, |current| merged_config(current, &entry))?;
     }
     if auto {
-        change_config(&hook_settings()?, |current| crate::hook::with_hooks(current, &hook))?;
         println!("\nAutomatic context is on for every Claude Code session on this machine:");
         println!("  - your prompts and Claude's final answers are saved to your local encrypted store;");
         println!("  - what the store holds about a prompt is added to it, and so sent to your model provider.");
     }
     println!("\nRestart {client}, then ask it: \"What does ShogunAgent know about my work?\"");
     println!("It can read and add to your local store. What it reads goes to its own model provider.");
-    println!("Undo: shogun disconnect {client}");
+    println!("Undo: {} disconnect {client}", typed());
     Ok(())
 }
 
@@ -656,13 +800,18 @@ fn config_without(current: Option<&str>) -> Outcome<Option<String>> {
     serde_json::to_string_pretty(&config).map(|text| Some(text + "\n")).map_err(|e| e.to_string())
 }
 
-/// Undo [`connect`]. The store stays.
-fn disconnect(client: &str) -> Outcome<()> {
-    let own: Option<&[&str]> = match client {
+/// The client's own command that removes the server.
+fn remove_command(client: &str) -> Option<&'static [&'static str]> {
+    match client {
         "claude-code" => Some(&["claude", "mcp", "remove", "--scope", "user", "shogunagent"]),
         "codex" => Some(&["codex", "mcp", "remove", "shogunagent"]),
         _ => None,
-    };
+    }
+}
+
+/// Undo [`connect`]. The store stays.
+fn disconnect(client: &str) -> Outcome<()> {
+    let own = remove_command(client);
     if client == "claude-code" {
         change_config(&hook_settings()?, crate::hook::without_hooks)?;
     }
@@ -743,8 +892,24 @@ fn mcp(client: &str) -> Outcome<()> {
 
 // --- demo ------------------------------------------------------------------------------------
 
-/// A throwaway store: the server is stopped and the folder deleted however the demo ends.
+/// A throwaway store: the server is stopped and the folder deleted when the demo ends. Ctrl+C ends
+/// both processes at once and leaves the folder to the next demo ([`sweep`]).
 struct Throwaway(Store);
+
+/// Delete what an interrupted demo of this user left: folders of that name over an hour old.
+fn sweep(temp: &Path, own: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(uid) = std::fs::symlink_metadata(own).map(|info| info.uid()) else { return };
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_str().and_then(|name| name.strip_prefix("shogun-demo-"))
+            .is_some_and(|rest| rest.len() == 12 && rest.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Ok(info) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let old = info.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(3_600));
+        if ours && old && info.is_dir() && info.uid() == uid {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
 
 impl Drop for Throwaway {
     fn drop(&mut self) {
@@ -786,7 +951,7 @@ fn demo() -> Outcome<()> {
     let mut suffix = [0u8; 6];
     getrandom::fill(&mut suffix).map_err(|_| "the system random source is not available".to_string())?;
     let suffix: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
-    let demo = Throwaway(Store { dir: std::env::temp_dir().join(format!("shogun-demo-{suffix}")), detached: false });
+    let demo = Throwaway(Store { dir: std::env::temp_dir().join(format!("shogun-demo-{suffix}")), detached: false, until: None });
     let store = &demo.0;
     use std::io::IsTerminal;
     let s = Style { on: std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() };
@@ -794,6 +959,7 @@ fn demo() -> Outcome<()> {
     println!("{}", s.bold("Three agents, one project, one changed deadline."));
     println!("{}\n", s.dim("Synthetic data in a throwaway encrypted store. No account, no model call."));
     let port = store.ensure_running()?;
+    sweep(&std::env::temp_dir(), &store.dir);
     for (index, (client, day, ts, title, text)) in STORY.iter().enumerate() {
         store.call(port, client, "/v1/memory/ingest", &json!({
             "source": client, "actor": format!("agent:{client}"), "thread_key": format!("kestrel-{index}"),
@@ -821,8 +987,8 @@ fn demo() -> Outcome<()> {
     println!("    replaced {} (event {}), kept and marked outdated", text(&was["value"]), was["event_id"]);
 
     println!("\n{}", s.dim("The throwaway store is deleted now. To keep one for your own agents:"));
-    println!("  {}", s.bold("shogun connect claude-code --auto"));
-    println!("  {}", s.bold("shogun connect codex"));
+    println!("  {}", s.bold(&format!("{} connect claude-code --auto", typed())));
+    println!("  {}", s.bold(&format!("{} connect codex", typed())));
     Ok(())
 }
 

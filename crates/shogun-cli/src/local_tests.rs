@@ -12,7 +12,7 @@ impl Dir {
         Self(dir)
     }
     fn store(&self) -> Store {
-        Store { dir: self.0.clone(), detached: false }
+        Store { dir: self.0.clone(), detached: false, until: None }
     }
 }
 impl Drop for Dir {

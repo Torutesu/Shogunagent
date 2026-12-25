@@ -42,7 +42,7 @@ shogun connect claude-code --auto
 shogun connect codex
 ```
 
-`connect` は、ローカルサーバーを起動し、`~/.shogunagent` にストアを作り、クライアントに ShogunAgent を追加します。`cursor` と `claude-desktop` にも対応しています。`shogun disconnect <client>` で元に戻せます。
+`connect` は、ローカルサーバーを起動し、`~/.shogunagent` にストアを作り、クライアントに ShogunAgent を追加します。`cursor` と `claude-desktop` にも対応しています。`shogun disconnect <client>` で元に戻せます。更新するときは、インストールスクリプトをもう一度実行します。ストアは残り、動いているサーバーは、次にクライアントが使うときに新しいものへ入れ替わります。
 
 | | 起きること |
 |---|---|
@@ -67,17 +67,17 @@ shogun connect codex
 
 ## 現在使えるもの
 
-提供状況は **2026 年 10 月 28 日**に確認しました。これはローカルの開発者プレビューです。ソースの公開、成果物の公開、ホスト型サービスは別々の節目です。
+`v0.3.0` 時点の状況です。これはローカルの開発者プレビューです。ソースの公開、成果物の公開、ホスト型サービスは別々の節目です。
 
 | 経路 | いま使えるもの | 始め方 |
 |---|---|---|
 | ソースからのビルド | Linux と macOS の Rust エンジン。最新の導入スクリプトはこのリポジトリにある | [試す](#試す) |
-| Linux バイナリ | x86_64 と ARM64 の `v0.1.0` アーカイブと SHA-256 ファイル。**glibc 2.39 以上**が必要 | [リリースをダウンロード](https://github.com/Torutesu/Shogunagent/releases/tag/v0.1.0)。展開前にチェックサムを確認する |
-| コンテナ | 公開済みの `ghcr.io/torutesu/shogunagent:v0.1.0`。Linux AMD64 と ARM64。匿名アクセスを確認済み | `docker pull ghcr.io/torutesu/shogunagent:v0.1.0` のあと、[デプロイ設定](deploy/README.md) |
+| バイナリ | macOS と Linux（**glibc 2.35 以上**）、arm64 と x86_64 の `v0.3.0` アーカイブと SHA-256 ファイル。Apple の公証は受けていない | インストールスクリプトを使うか、[リリースをダウンロード](https://github.com/Torutesu/Shogunagent/releases/tag/v0.3.0)してチェックサムを確認する |
+| コンテナ | 公開済みの `ghcr.io/torutesu/shogunagent:v0.3.0`。Linux AMD64 と ARM64 | `docker pull ghcr.io/torutesu/shogunagent:v0.3.0` のあと、[デプロイ設定](deploy/README.md) |
 | CLI と SDK のパッケージ | コードはある。npm の `shogunagent`、npm の `@shogunagent/sdk`、PyPI の `shogunagent` は**未公開** | 下にリンクしたソースの手順を使う。`npx` と `pip` は現在の導入方法ではない |
 | ホスト型 API と連携 | ゲートウェイ、課金、コネクタの実装はリポジトリにある。公開のホスト型アクセスは未確認 | 運用者の設定とプロバイダの認証情報が必要。ホスト名が設定されていても、サービスが動いているとは限らない |
 
-リリースは現在の `main` より古いソースのリビジョンに固定されています。新しいブリッジとウォークスルーのスクリプトを使うには、リポジトリのチェックアウトが必要です。macOS と Windows のバイナリは公開していません。macOS ではソースからビルドできますが、Windows の手順はここでは扱いません。画面や会議の取得は別の [ShogunAI Mac アプリ](docs/MIGRATION.md)が行います。このサーバーは画面や会議を取得しません。
+ブリッジとウォークスルーのスクリプトを使うには、リポジトリのチェックアウトが必要です。Windows 用のビルドはないので、WSL を使ってください。画面や会議の取得は別の [ShogunAI Mac アプリ](docs/MIGRATION.md)が行います。このサーバーは画面や会議を取得しません。
 
 ## コーディングエージェントをつなぐ
 

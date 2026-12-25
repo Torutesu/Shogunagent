@@ -18,6 +18,13 @@ fn hooks_join_the_users_own_and_leave_no_trace() {
 
     let undone: Value = serde_json::from_str(&without_hooks(Some(&text)).unwrap().unwrap()).unwrap();
     assert_eq!(undone, serde_json::from_str::<Value>(current).unwrap());
+    // In a group the user shares with us, only our entry changes or goes.
+    let shared = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }, { "type": "command", "command": COMMAND }] }] } }).to_string();
+    let moved: Value = serde_json::from_str(&with_hooks(Some(&shared), "/new/shogun hook claude-code").unwrap().unwrap()).unwrap();
+    assert_eq!(moved["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+    assert_eq!(moved["hooks"]["Stop"][0]["hooks"][1]["command"], "/new/shogun hook claude-code");
+    let gone: Value = serde_json::from_str(&without_hooks(Some(&shared)).unwrap().unwrap()).unwrap();
+    assert_eq!(gone["hooks"]["Stop"], json!([{ "hooks": [{ "type": "command", "command": "say done" }] }]));
     let only = with_hooks(None, COMMAND).unwrap().unwrap();
     assert_eq!(without_hooks(Some(&only)).unwrap().unwrap(), "{}\n");
     assert_eq!(without_hooks(Some(current)).unwrap(), None);
@@ -63,4 +70,28 @@ fn a_new_session_starts_from_the_folders_last_answer() {
     let block = render("go on", &json!({}), &[], Some(&last)).unwrap();
     assert!(block.contains("from an earlier session: Parser done. Next: the lexer."));
     assert_eq!(render("go on", &Value::Null, &[], None), None);
+}
+
+#[test]
+fn earlier_wordings_of_the_question_do_not_crowd_out_answers() {
+    let row = |id: i64, title: &str, excerpt: &str| json!({ "event_id": id, "title": title, "excerpt": excerpt, "outdated": [] });
+    let asked = "Claude Code asked in app";
+    let evidence = json!({ "evidence": [
+        row(1, asked, "Draft the Kestrel launch note"),
+        row(2, asked, "draft the kestrel launch note!"),
+        row(3, asked, "Kestrel launch: compare vendors"),
+        row(4, asked, "Kestrel launch: book a room"),
+        row(5, asked, "Kestrel launch: fix the slides"),
+        row(6, "Claude Code answered in app", "The Kestrel launch note is in notes.md"),
+        row(7, "Mail", "Kestrel launch is not approved"),
+    ] });
+    let block = render("Draft the Kestrel launch note", &evidence, &[], None).unwrap();
+    let ids: Vec<&str> = block.split("(event ").skip(1).map(|rest| &rest[..1]).collect();
+    assert_eq!(ids, ["6", "7", "3", "4"], "{block}");
+    // A decision may use the question's own words.
+    let decided = json!({ "evidence": [row(8, "Notes", "Kestrel launch approved")] });
+    assert!(render("Is the Kestrel launch approved?", &decided, &[], None).unwrap().contains("(event 8)"));
+    // One small word can be the answer.
+    let block = render("Is the Kestrel launch approved?", &evidence, &[], None).unwrap();
+    assert!(block.contains("not approved"), "{block}");
 }

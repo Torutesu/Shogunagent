@@ -10,6 +10,7 @@ stand-ins that record how they were called; no model, no network, no real client
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -72,6 +73,7 @@ def main():
             clients(home)
             access(home)
             automatic(home)
+            lifecycle(home, tmp)
         finally:
             home.run("stop")
     print(f"{sum(results)}/{len(results)} checks passed")
@@ -199,6 +201,70 @@ def automatic(home):
           (bad.returncode, bad.stdout, down.returncode, down.stdout) == (0, "", 0, ""), (bad, down))
     home.run("disconnect", "claude-code")
     check("disconnect removes the hooks", settings.read_text() == "{}\n")
+
+
+def lifecycle(home, tmp):
+    """Updates, interrupted starts and slow servers."""
+    home.run("stop")
+    folder = Path(tmp) / "installed"
+    folder.mkdir()
+    shogun, api = folder / "shogun", folder / "shogun-api"
+
+    def install():
+        for source, target in ((SHOGUN, shogun), (API, api)):
+            shutil.copy(source, folder / "new")
+            (folder / "new").replace(target)
+
+    env = {k: v for k, v in home.env.items() if k != "SHOGUN_API_BIN"}
+    install()
+    call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "memory.search", "arguments": {"query": "Osprey"}}}) + "\n"
+    with subprocess.Popen([str(shogun), "mcp", "--client", "codex"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as bridge:
+        def ask():
+            bridge.stdin.write(call)
+            bridge.stdin.flush()
+            return bridge.stdout.readline()
+        first, old = ask(), home.pid()
+        install()
+        second, new = ask(), home.pid()
+        third = ask()
+        check("an update replaces the running server under an open client",
+              all("May 3" in reply for reply in (first, second, third)) and old != new and home.pid() == new, (second, old, new))
+        bridge.stdin.close()
+    home.run("stop")
+
+    # A launcher killed while the server starts.
+    slow = Path(tmp) / "slow-api"
+    slow.write_text(f'#!/bin/sh\nsleep 1\nexec "{API}" "$@"\n')
+    slow.chmod(0o755)
+    launcher = subprocess.Popen([str(SHOGUN), "start"], env=dict(home.env, SHOGUN_API_BIN=str(slow)), stdout=subprocess.DEVNULL)
+    time.sleep(0.5)
+    launcher.kill()
+    launcher.wait()
+    began = time.time()
+    found = home.run("recall", "Osprey", SHOGUN_API_BIN=str(slow))
+    check("an interrupted start does not lock the next client out",
+          "May 3" in found.stdout and time.time() - began < 8, (time.time() - began, found.stderr))
+
+    # A server that stops answering.
+    os.kill(home.pid(), signal.SIGSTOP)
+    began = time.time()
+    home.ask("s9", "Osprey deadline")
+    waited = time.time() - began
+    os.kill(home.pid(), signal.SIGCONT)
+    check("a stuck server holds a prompt up for 4 seconds at most", waited < 4, waited)
+
+    decide = home.run("approvals", "decide", "1", "approve")
+    check("an operator command says how to run it", decide.returncode == 1 and "SHOGUN_ADMIN_TOKEN=" in decide.stderr, decide.stderr)
+    decide = home.run("approvals", "decide", "1", "approve", SHOGUN_ADMIN_TOKEN=(home.store / "admin.token").read_text().strip())
+    check("and the operator's token is accepted", "unauthorized" not in decide.stdout + decide.stderr, decide.stdout + decide.stderr)
+
+    (home.home / "bin/claude").unlink()
+    alone = home.run("connect", "claude-code", "--auto")
+    hooks = json.loads((home.home / ".claude/settings.json").read_text()).get("hooks", {})
+    check("--auto works without the claude command and says what is missing",
+          len(hooks) == 2 and alone.returncode == 1 and "tools are not connected" in alone.stderr, alone.stderr)
 
 
 if __name__ == "__main__":
