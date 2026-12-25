@@ -160,7 +160,7 @@ Known launch limits:
 
 - Public hosted access, production relay processing, connector OAuth flows, billing and external delivery need separate operator validation. The payment rail in source is a stub.
 - The website's new quickstart returned 404 during the latest public check; use this README and repository guides until deployment is verified.
-- Model output can be rejected for unsupported quotes or malformed data. Search matches words. To find reworded questions or answers in another language, run `shogun models fetch --model multilingual-e5-small` (470 MB, needs the ONNX Runtime; [setup and measurements](docs/embedding-model-setup.md)).
+- Model output can be rejected for unsupported quotes or malformed data. Search matches words. To find reworded questions or answers in another language, run `shogun models fetch --model multilingual-e5-small` (about 490 MB with the ONNX Runtime it runs on; [setup and measurements](docs/embedding-model-setup.md)).
 - Published Linux artifacts do not establish Windows or macOS binary support. Platform-specific client behavior still needs testing on the intended machine.
 
 ## Project direction

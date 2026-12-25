@@ -1266,8 +1266,9 @@ COMMANDS:
                               pending migrations (local; the key comes from SHOGUN_DB_KEY or
                               SHOGUN_DB_KEY_<ID>)
     models list|path          Local embedding models (local; no server)
-    models fetch [--model M]  Download the pinned embedding model (the only command that
-                              downloads one; needs a CLI built with --features embed-local)
+    models fetch [--model M]  Download the pinned embedding model and the ONNX Runtime it needs (the only
+                              command that downloads one; needs --features embed-local)
+    models runtime            Download and check the pinned ONNX Runtime alone
     models verify [--model M] Check the installed model files against their pinned SHA-256
     help                      This help
 

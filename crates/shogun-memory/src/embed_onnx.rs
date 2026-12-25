@@ -62,9 +62,56 @@ const RUNTIME_DIRS: &[&str] = &[
 ];
 
 #[cfg(target_os = "macos")]
-const GET_RUNTIME: &str = "`brew install onnxruntime`";
+const GET_RUNTIME: &str = "`shogun models runtime`, or `brew install onnxruntime`";
 #[cfg(not(target_os = "macos"))]
-const GET_RUNTIME: &str = "unpack a release from https://github.com/microsoft/onnxruntime/releases and copy lib/libonnxruntime.so* to /usr/local/lib";
+const GET_RUNTIME: &str = "`shogun models runtime`";
+
+/// Microsoft's own build of the ONNX Runtime for one platform, pinned like a model file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimePin {
+    /// The release archive's name without `.tgz`, which is also its top folder.
+    pub archive: &'static str,
+    pub archive_sha256: &'static str,
+    /// The library in the archive's `lib/`.
+    pub library: &'static str,
+    pub library_sha256: &'static str,
+}
+
+/// The version `ort` is built for (its minor version must match).
+pub const RUNTIME_VERSION: &str = "1.22.0";
+
+/// The runtime for this platform, where Microsoft publishes one that a release of ours runs on.
+pub const RUNTIME: Option<RuntimePin> = if cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")) {
+    Some(RuntimePin {
+        archive: "onnxruntime-linux-x64-1.22.0",
+        archive_sha256: "8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3",
+        library: "libonnxruntime.so.1.22.0",
+        library_sha256: "3da6146e14e7b8aaec625dde11d6114c7457c87a5f93d744897da8781e35c673",
+    })
+} else if cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64")) {
+    Some(RuntimePin {
+        archive: "onnxruntime-linux-aarch64-1.22.0",
+        archive_sha256: "bb76395092d150b52c7092dc6b8f2fe4d80f0f3bf0416d2f269193e347e24702",
+        library: "libonnxruntime.so.1.22.0",
+        library_sha256: "0afd69a0ae38c5099fd0e8604dda398ac43dee67cd9c6394b5142b19e82528de",
+    })
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    Some(RuntimePin {
+        archive: "onnxruntime-osx-arm64-1.22.0",
+        archive_sha256: "cab6dcbd77e7ec775390e7b73a8939d45fec3379b017c7cb74f5b204c1a1cc07",
+        library: "libonnxruntime.1.22.0.dylib",
+        library_sha256: "2b885992d3d6fa4130d39ec84a80d7504ff52750027c547bb22c86165f19406a",
+    })
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    Some(RuntimePin {
+        archive: "onnxruntime-osx-x86_64-1.22.0",
+        archive_sha256: "e4ec94a7696de74fb1b12846569aa94e499958af6ffa186022cfde16c9d617f0",
+        library: "libonnxruntime.1.22.0.dylib",
+        library_sha256: "283e595e61cf65df7a6b1d59a1616cbd35c8b6399dd90d799d99b71a3ff83160",
+    })
+} else {
+    None
+};
 
 /// Decide which runtime library to load. Pure: `exists` is injected so the decision is testable
 /// without a filesystem or an installed runtime.
@@ -97,22 +144,31 @@ fn resolve_runtime(
         })
 }
 
-/// Whether [`OnnxEmbedder`] would find the runtime library; `Err` says how to get it.
-pub fn runtime_available() -> Result<(), String> {
-    resolve_runtime(std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from), |p| p.exists()).map(drop)
-}
-
-/// Point `ort` at the runtime library, or fail cleanly before it can panic.
-fn ensure_runtime() -> Result<(), EmbedError> {
-    let explicit = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
+/// Load the runtime library; `Err` says what is wrong with it or how to get one.
+pub fn ensure_runtime() -> Result<(), String> {
+    // Empty is how a remembered path is cleared (`ORT_DYLIB_PATH= shogun start`).
+    let explicit = std::env::var_os("ORT_DYLIB_PATH").filter(|path| !path.is_empty()).map(PathBuf::from);
     let already_set = explicit.is_some();
-    let path = resolve_runtime(explicit, |p| p.exists()).map_err(EmbedError::Inference)?;
+    let path = resolve_runtime(explicit, |p| p.exists())?;
     if !already_set {
         // Set once, at load time, on the thread that is about to build the session — before any
         // background embedding job exists to read it.
         std::env::set_var("ORT_DYLIB_PATH", &path);
     }
-    Ok(())
+    // ort panics on a library it cannot open and on one older than it was built for, such as a
+    // distribution's: that must not take the server with it, nor print a stack trace. The hook is
+    // swapped for the moment of the load, which a process does once, before it serves.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let loaded = std::panic::catch_unwind(|| { ort::api(); });
+    std::panic::set_hook(report);
+    loaded.map_err(|_| {
+        format!(
+            "the ONNX Runtime at {} cannot be used here: it must be 1.22 or later and built for this machine. Get one \
+             with {GET_RUNTIME}. If ORT_DYLIB_PATH names this one, clear it: `ORT_DYLIB_PATH= shogun start`",
+            path.display()
+        )
+    })
 }
 
 /// A loaded ONNX embedding model.
@@ -159,7 +215,7 @@ impl OnnxEmbedder {
         model: impl AsRef<Path>,
         tokenizer: impl AsRef<Path>,
     ) -> Result<Self, EmbedError> {
-        ensure_runtime()?;
+        ensure_runtime().map_err(EmbedError::Inference)?;
         let mut tokenizer = Tokenizer::from_file(tokenizer.as_ref())
             .map_err(|e| EmbedError::Inference(format!("tokenizer: {e}")))?;
         // Truncate inside the tokenizer so the closing special token survives a long input.

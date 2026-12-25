@@ -150,7 +150,7 @@ cargo run --locked -p shogun-core --features daemon-server --example maya_handof
 
 - 公開のホスト型アクセス、本番の中継処理、コネクタの OAuth、課金、外部への送信は、それぞれ運用者による確認が必要です。ソースにある決済レールはスタブです。
 - サイトの新しいクイックスタートは、直近の公開環境の確認で 404 を返しました。デプロイが確認できるまでは、この README とリポジトリ内の手順を使ってください。
-- モデルの出力は、根拠のない引用や形式の崩れで拒否されることがあります。検索は語の一致で行います。言い換えた質問や別の言語の記録も探すには、`shogun models fetch --model multilingual-e5-small` を実行します（470 MB。ONNX Runtime が必要です。[設定と測定結果](docs/embedding-model-setup.md)）。
+- モデルの出力は、根拠のない引用や形式の崩れで拒否されることがあります。検索は語の一致で行います。言い換えた質問や別の言語の記録も探すには、`shogun models fetch --model multilingual-e5-small` を実行します（実行に必要な ONNX Runtime と合わせて約 490 MB。[設定と測定結果](docs/embedding-model-setup.md)）。
 - 公開した Linux の成果物は、Windows や macOS のバイナリの対応を示すものではありません。プラットフォームごとのクライアントの動きは、使うマシンで確認が必要です。
 
 ## プロジェクトの方向性

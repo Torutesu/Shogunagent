@@ -6,9 +6,9 @@ to embed it. A build without the `embed-local` feature, or a server whose model 
 searches lexically (FTS5 trigram + the V81 gram index) and says so in one stderr line at start.
 
 **Nothing downloads at build or run time.** `shogun models fetch` (a CLI built with
-`--features embed-local`) is the only command anywhere that downloads a model. It is an explicit
+`--features embed-local`, as the release builds are) is the only command anywhere that downloads a model. It is an explicit
 operator step: it pulls the files of a pinned `ModelSpec` from the model's repository at a pinned
-commit, through the traced egress in `shogun-core`, checks each SHA-256, and moves them into place.
+commit, through the traced egress in `shogun-core`, checks each SHA-256, and moves them into place. It then does the same for the ONNX Runtime.
 A process started with `embed-local` only *looks* for the files.
 
 The ShogunAI developer notes this replaces are kept at
@@ -57,12 +57,18 @@ shogun models list                     # * marks the default; state per model
 shogun models fetch                    # the default model
 shogun models fetch --model nomic-embed-text-v1.5
 shogun models verify --model nomic-embed-text-v1.5
+shogun models runtime                  # the ONNX Runtime alone
 shogun models path                     # SHOGUN_MODELS_DIR, else $XDG_DATA_HOME/shogun/models
 ```
 
-Layout: `<models dir>/<model name>/{model.onnx, tokenizer.json}`. The ONNX Runtime library
-(1.22.x, `ort` is built with `load-dynamic`) is found through `ORT_DYLIB_PATH` or the usual system
-directories; without it the model does not load and search stays lexical.
+Layout: `<models dir>/<model name>/{model.onnx, tokenizer.json}`.
+
+The ONNX Runtime library (1.22, `ort` is built with `load-dynamic`) is Microsoft's own 1.22.0 build
+from its GitHub release (7 to 28 MB), for Linux with glibc and for macOS 13.3 or later, on x86-64 and
+arm64. The archive and the library in it are pinned by SHA-256 in
+`crates/shogun-memory/src/embed_onnx.rs`; the library goes to `<models dir>/onnxruntime-1.22.0/` and
+is loaded once to check it. `ORT_DYLIB_PATH` wins and stops the download; a fetched library comes
+before any in the usual system directories. Without one that loads, search stays lexical.
 
 `models list` states per model: `installed` / `not installed` (pinned), `unpinned` /
 `hand-placed` (placeholder pins), `manual` (no files listed).

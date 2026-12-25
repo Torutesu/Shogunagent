@@ -47,6 +47,8 @@ jobs:
           cargo build --release --locked --target ${{ matrix.target }} -p shogun-cli --features embed-local --bin shogun
       - name: the built commands work together on this system
         run: target/${{ matrix.target }}/release/shogun demo
+      - name: the pinned ONNX Runtime downloads and loads on this system
+        run: SHOGUN_MODELS_DIR="$RUNNER_TEMP/models" target/${{ matrix.target }}/release/shogun models runtime
       - name: package
         run: |
           set -euo pipefail
