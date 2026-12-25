@@ -39,6 +39,8 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 
 ### Fixed
 
+- With a local search model, a new record could take a minute to be found by meaning. The server now
+  looks for new ones every 5 seconds, less often on a store that is slow to look through.
 - `shogun access <client> own` on a store nothing had used yet failed and blamed an older server.
 - Deleting by time removed every commitment and open loop entered directly (`state.create`), however
   old, and what the user had corrected when its source was deleted. Now such rows go only when they

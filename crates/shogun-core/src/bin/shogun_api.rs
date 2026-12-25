@@ -333,8 +333,14 @@ async fn serve_multi(root: std::path::PathBuf) -> std::io::Result<()> {
             return;
         }
         loop {
-            while embed_only_store(&own, EMBED_BATCH_OWN) > 0 {}
-            std::thread::sleep(EMBED_EVERY);
+            // The last pass finds nothing left, so its time is what looking costs on this store.
+            let looking = loop {
+                let started = std::time::Instant::now();
+                if embed_only_store(&own, EMBED_BATCH_OWN) == 0 {
+                    break started.elapsed();
+                }
+            };
+            std::thread::sleep(shogun_core::tenancy::dream_tick::next_look(looking));
         }
     });
     let worker = processing_interval.map(|interval| tokio::spawn(

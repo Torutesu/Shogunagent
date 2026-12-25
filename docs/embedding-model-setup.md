@@ -84,8 +84,8 @@ by `fetch` and `verify` before any request; its files still load when placed by 
 
 `SHOGUN_EMBED_MODEL` wins. Without it the default runs if it is installed, else the pinned model that
 is. Restart a running server after fetching. A server with one store on disk (`shogun start`) embeds
-what is stored in the background, oldest first: a new row within a minute, or after the backlog when
-there is one (word search finds it at once). A hosted root with several stores leaves that to the
+what is stored in the background, oldest first: a new row within seconds (up to a minute on a store
+that is slow to look through), or after the backlog when there is one (word search finds it at once). A hosted root with several stores leaves that to the
 tick (`--dream-tick`). The store is not locked while the model runs, but a search waits for the few
 rows the model is reading. `shogun start` remembers `ORT_DYLIB_PATH`, `SHOGUN_EMBED_MODEL` and
 `SHOGUN_MODELS_DIR` in the store folder for a server that an agent starts; set one to an empty value

@@ -268,6 +268,14 @@ pub fn embed_only_store(store: &PrincipalStore, batch: usize) -> usize {
     }
 }
 
+/// How long [`embed_only_store`] rests after a pass that found nothing and took `looking`: a new row
+/// is found by meaning within seconds, and a store that is slow to look through is looked at less
+/// often, so that an idle server spends 2 % of its time on it at most.
+pub fn next_look(looking: std::time::Duration) -> std::time::Duration {
+    use std::time::Duration;
+    (looking * 50).clamp(Duration::from_secs(5), Duration::from_secs(60))
+}
+
 /// The hourly tick over `principals` through `lane`.
 pub async fn hourly_tick_with_lane<B: BatchLane>(
     store: &PrincipalStore,
@@ -395,6 +403,14 @@ mod tests {
     use shogun_memory::DbKey;
 
     const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn an_idle_store_is_looked_at_within_its_share() {
+        use std::time::Duration;
+        assert_eq!(next_look(Duration::from_millis(3)), Duration::from_secs(5));
+        assert_eq!(next_look(Duration::from_millis(300)), Duration::from_secs(15));
+        assert_eq!(next_look(Duration::from_secs(9)), Duration::from_secs(60));
+    }
 
     #[test]
     fn a_person_s_only_store_is_embedded_and_several_are_left_to_the_tick() {
