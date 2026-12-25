@@ -108,7 +108,8 @@ pub const DEFAULT_MAX_L2_DISTANCE: f32 = 1.0;
 ///   seed 42): nomic places unrelated text of the same domain at cosine 0.5–0.7 to a query.
 /// - Measured with the real model on 2026-12-25 (memory-bench, 1,500 events, seeds 42 and 43):
 ///   `abstention_false_evidence` is 0.000 at 0.70, 0.24 at 0.75 and 0.41 at 0.80. The price is that
-///   0.70 also drops nearly every paraphrase (0 of 28 in the same day's check), so this model adds
+///   0.70 also drops nearly every paraphrase (0 of 28 answers were that near in the same day's
+///   check), so this model adds
 ///   little; `multilingual-e5-small` is the one that helps (`docs/benchmarks/README.md`).
 pub const NOMIC_MAX_L2_DISTANCE: f32 = 0.70;
 
@@ -520,8 +521,8 @@ mod tests {
     }
 
     /// E43: the multilingual model is a full spec: fetchable files, its own space, its prefixes,
-    /// 384 native (no truncation), and a cutoff of its own. Its pins are placeholders until the
-    /// operator records them, and an unpinned spec is never treated as pinned.
+    /// 384 native (no truncation), and a cutoff of its own. A spec with a placeholder pin is
+    /// never treated as pinned.
     #[test]
     fn the_multilingual_model_is_a_complete_pinned_spec() {
         let spec = &MULTILINGUAL_E5_SMALL;

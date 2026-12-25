@@ -23,14 +23,16 @@ pub enum EmbedJobError {
 /// Event ids (with their content) that need embedding in the active space, oldest first, capped
 /// at `limit`: no Warm vector yet, or one written by another model (or before V102, with no model
 /// recorded) — the re-embed half of a model switch. Events archived to Cold are left there.
+///
+/// A server asks this every minute with the store locked, so it reads `vector_models` alone: every
+/// write and removal of a vector keeps that row in step, and a lookup in the vector table per
+/// event took a second on 100,000 events.
 pub fn pending(conn: &Connection, limit: usize) -> Result<Vec<(i64, String)>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT e.id, e.content
            FROM event_log e
-           LEFT JOIN event_vec v ON v.rowid = e.id
            LEFT JOIN vector_models m ON m.vec_table = 'event_vec' AND m.row_id = e.id
-          WHERE (v.rowid IS NULL
-                 OR m.model_id IS NULL
+          WHERE (m.model_id IS NULL
                  OR m.model_id IS NOT (SELECT model_id FROM embedding_space WHERE id = 1))
             AND NOT EXISTS (SELECT 1 FROM cold_embeddings c WHERE c.event_id = e.id)
           ORDER BY e.id ASC
@@ -169,6 +171,17 @@ mod tests {
         let m = MockEmbedder::new(E5_SMALL_DIM);
         embed_batch(&mut conn, &m, 10).unwrap();
         assert!(pending(&conn, 10).unwrap().is_empty(), "all embedded → nothing pending");
+    }
+
+    #[test]
+    fn a_rewritten_event_loses_the_vector_of_its_old_text() {
+        let mut conn = crate::open_in_memory().unwrap();
+        let id = add(&conn, "the old text", "h1");
+        let m = MockEmbedder::new(E5_SMALL_DIM);
+        assert_eq!(embed_batch(&mut conn, &m, 10).unwrap(), 1);
+        crate::event_log::update_content_and_hash(&conn, id, "the new text", "h2").unwrap();
+        assert_eq!(crate::vector::count(&conn).unwrap(), 0);
+        assert_eq!(pending(&conn, 10).unwrap(), vec![(id, "the new text".to_string())]);
     }
 
     #[test]

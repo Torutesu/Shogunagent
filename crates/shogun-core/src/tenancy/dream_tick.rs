@@ -256,8 +256,12 @@ pub fn principals_on_disk(store: &PrincipalStore) -> Vec<PrincipalId> {
 
 /// Embed a batch of the only store on disk: a person's own machine, where no tick runs. A root
 /// with several stores is left to the tick. Returns the rows embedded, 0 when none is left.
-/// The handle is dropped after each batch, so a purge is never held off for long.
+/// The handle is dropped after each batch, and after a refused purge this answers 0 once, so that
+/// its retry finds the store free.
 pub fn embed_only_store(store: &PrincipalStore, batch: usize) -> usize {
+    if store.take_purge_waits() {
+        return 0;
+    }
     match principals_on_disk(store).as_slice() {
         [only] => store.open(only).map_or(0, |open| open.db().embed_pending(batch)),
         _ => 0,
@@ -406,6 +410,12 @@ mod tests {
         store.open(&one).unwrap().db().append_note("the fee is 12k").unwrap();
         assert!(embed_only_store(&store, 10) > 0);
         assert_eq!(embed_only_store(&store, 10), 0);
+        store.open(&one).unwrap().db().append_note("the fee is 14k").unwrap();
+        let held = store.open(&one).unwrap();
+        assert!(matches!(store.purge(&one), Err(crate::tenancy::TenancyError::Busy)));
+        drop(held);
+        assert_eq!(embed_only_store(&store, 10), 0, "the store is left free for the purge's retry");
+        assert!(embed_only_store(&store, 10) > 0);
         store.open(&two).unwrap();
         store.open(&one).unwrap().db().append_note("the fee is 13k").unwrap();
         assert_eq!(embed_only_store(&store, 10), 0);

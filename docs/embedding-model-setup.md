@@ -78,8 +78,12 @@ by `fetch` and `verify` before any request; its files still load when placed by 
 
 `SHOGUN_EMBED_MODEL` wins. Without it the default runs if it is installed, else the pinned model that
 is. Restart a running server after fetching. A server with one store on disk (`shogun start`) embeds
-what is stored in the background, at most a minute after it is written; a hosted root with several
-stores leaves that to the tick (`--dream-tick`). The store is not locked while the model runs.
+what is stored in the background, oldest first: a new row within a minute, or after the backlog when
+there is one (word search finds it at once). A hosted root with several stores leaves that to the
+tick (`--dream-tick`). The store is not locked while the model runs, but a search waits for the few
+rows the model is reading. `shogun start` remembers `ORT_DYLIB_PATH`, `SHOGUN_EMBED_MODEL` and
+`SHOGUN_MODELS_DIR` in the store folder for a server that an agent starts; set one to an empty value
+to forget it.
 
 ## Switching models: one space per store, re-embedded, never mixed
 
@@ -106,11 +110,10 @@ Tests: `embed_job::switching_to_the_multilingual_model_re_embeds_and_never_mixes
 ## The cutoff and its calibration
 
 `ModelSpec::max_l2_distance` is the largest L2 distance between a query vector and a stored unit
-vector that still counts as a semantic match (`d = sqrt(2 − 2·cos)`). Neither real model's cutoff
-was measured here, because neither model can be fetched in this environment; both are set
-conservatively, favouring abstention. e5's 0.63 (cosine ≥ 0.80) is the strictest: e5's low training
+vector that still counts as a semantic match (`d = sqrt(2 − 2·cos)`). Both are set conservatively,
+favouring abstention, and were measured with the real models on 2026-12-25. e5's 0.63 (cosine ≥ 0.80) is the strictest: e5's low training
 temperature packs even unrelated text into cosine 0.7–1.0, so the 1.0 it carried before E43
 (cosine ≥ 0.5) let nearly every row through.
 
-How to calibrate on a machine with the model is in `docs/benchmarks/README.md`, "Multilingual
+The measurements, and how to repeat them, are in `docs/benchmarks/README.md`, "Multilingual
 retrieval (E43)" (e5) and "The per-model relevance cutoff" (nomic).

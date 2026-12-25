@@ -333,7 +333,7 @@ async fn serve_multi(root: std::path::PathBuf) -> std::io::Result<()> {
             return;
         }
         loop {
-            while embed_only_store(&own, EMBED_BATCH) > 0 {}
+            while embed_only_store(&own, EMBED_BATCH_OWN) > 0 {}
             std::thread::sleep(EMBED_EVERY);
         }
     });
@@ -414,6 +414,8 @@ fn approval_executor(
 
 /// How many backlog rows one embedding pass handles, and how often the pass runs.
 const EMBED_BATCH: usize = 256;
+/// The batch for a person's own store: short, because a purge waits for it.
+const EMBED_BATCH_OWN: usize = 32;
 const EMBED_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Attach the local embedding model when this build has `embed-local` and a fetched model loads

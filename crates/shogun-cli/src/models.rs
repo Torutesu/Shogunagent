@@ -123,6 +123,9 @@ fn fetch(root: &std::path::Path, spec: &'static ModelSpec) -> ExitCode {
             if let Err(why) = shogun_core::embed_models::runtime() {
                 println!("One thing is missing before search can use it: {why}");
             }
+            if shogun_core::embed_models::configured_spec(root).is_ok_and(|used| used.name != spec.name) {
+                println!("Another model is in use. To change to this one, set SHOGUN_EMBED_MODEL={} for the next `shogun start`, which remembers it.", spec.name);
+            }
             println!("Then restart a running server: `shogun stop`, `shogun start`. It reads what is stored in the background.");
             ExitCode::SUCCESS
         }

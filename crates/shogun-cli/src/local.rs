@@ -14,6 +14,7 @@
 //! **After an update** the running server is replaced: `build` says which file it was started from,
 //! and the same path with another size or time is a new version.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -188,6 +189,8 @@ pub(crate) struct Store {
     until: Option<Instant>,
 }
 
+const SEARCH_SETTINGS: [&str; 3] = ["ORT_DYLIB_PATH", "SHOGUN_EMBED_MODEL", "SHOGUN_MODELS_DIR"];
+
 impl Store {
     pub(crate) fn home() -> Outcome<Self> {
         Ok(Self { dir: home_dir()?, detached: true, until: None })
@@ -235,6 +238,28 @@ impl Store {
             self.secret(&name)?;
         }
         Ok(())
+    }
+
+    /// Where the search model and its runtime are, for a server an agent starts: it does not have
+    /// the variables of the shell that set them. The last values given are kept with the store; an
+    /// empty value forgets one.
+    fn search_settings(&self, given: impl Fn(&str) -> Option<String>) -> Outcome<Vec<(String, String)>> {
+        let path = self.path("search.json");
+        let kept: BTreeMap<String, String> =
+            std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let mut now = kept.clone();
+        now.retain(|name, _| SEARCH_SETTINGS.contains(&name.as_str()));
+        for name in SEARCH_SETTINGS {
+            match given(name) {
+                Some(value) if value.trim().is_empty() => drop(now.remove(name)),
+                Some(value) => drop(now.insert(name.to_string(), value)),
+                None => {}
+            }
+        }
+        if now != kept {
+            write_private(&path, &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
+        }
+        Ok(now.into_iter().collect())
     }
 
     fn secret(&self, name: &str) -> Outcome<String> {
@@ -358,6 +383,7 @@ impl Store {
             .env("SHOGUN_PRINCIPAL_TOKENS", tokens.join(","))
             .env("SHOGUN_ADMIN_TOKEN", self.secret(ADMIN_TOKEN)?)
             .env("SHOGUN_DB_KEY_LOCAL", self.secret("db.key")?)
+            .envs(self.search_settings(|name| std::env::var(name).ok())?)
             .stdin(Stdio::from(lock))
             .stdout(log)
             .stderr(log_too);

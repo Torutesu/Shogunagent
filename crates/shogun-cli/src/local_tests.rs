@@ -59,6 +59,23 @@ fn access_names_one_client_and_what_it_may_read() {
 }
 
 #[test]
+fn the_search_model_s_settings_outlive_the_shell_that_set_them() {
+    let dir = Dir::new("search-settings");
+    let store = dir.store();
+    store.initialize().unwrap();
+    let start = |given: &[(&str, &str)]| {
+        store.search_settings(|name| given.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_string())).unwrap()
+    };
+    let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert!(start(&[]).is_empty());
+    assert_eq!(start(&[("ORT_DYLIB_PATH", "/a/lib.so")]), [pair("ORT_DYLIB_PATH", "/a/lib.so")]);
+    assert_eq!(start(&[]), [pair("ORT_DYLIB_PATH", "/a/lib.so")]);
+    assert_eq!(start(&[("SHOGUN_EMBED_MODEL", "m")]).len(), 2);
+    assert_eq!(start(&[("ORT_DYLIB_PATH", "")]), [pair("SHOGUN_EMBED_MODEL", "m")]);
+    assert_eq!(start(&[]), [pair("SHOGUN_EMBED_MODEL", "m")]);
+}
+
+#[test]
 fn keys_are_private_kept_and_never_regenerated_over_a_store() {
     let dir = Dir::new("keys");
     let store = dir.store();

@@ -2260,6 +2260,47 @@ fn a_search_is_answered_and_a_deletion_is_kept_while_the_model_runs() {
     assert_eq!(db.embed_pending(100), 0);
 }
 
+/// A row the model refuses keeps nothing else out, long rows go to the model alone, and a broken
+/// model is given up on.
+#[test]
+fn a_refused_row_does_not_hold_up_the_rest() {
+    use shogun_memory::embed::{EmbedError, Embedder, MockEmbedder, E5_SMALL_DIM};
+    struct Picky(&'static str, std::sync::Mutex<Vec<usize>>);
+    impl Embedder for Picky {
+        fn dim(&self) -> usize {
+            E5_SMALL_DIM
+        }
+        fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+            MockEmbedder::new(E5_SMALL_DIM).embed_query(text)
+        }
+        fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
+            self.1.lock().unwrap().push(texts.iter().map(|t| t.chars().count()).sum());
+            if texts.iter().any(|t| t.contains(self.0)) {
+                return Err(EmbedError::Inference("refused".into()));
+            }
+            MockEmbedder::new(E5_SMALL_DIM).embed_passages(texts)
+        }
+    }
+    let plain = Db::open_in_memory(clock(1000)).unwrap();
+    for i in 0..20 {
+        let text = if i == 2 { "refuse this one".to_string() } else { format!("row {i} {}", "word ".repeat(if i > 9 { 200 } else { 1 })) };
+        plain.capture(&ev(&text, &format!("p{i}"), i)).unwrap();
+    }
+    let picky = std::sync::Arc::new(Picky("refuse this", Default::default()));
+    let db = plain.clone().with_embedder(picky.clone());
+    assert_eq!(db.embed_pending(100), 19);
+    assert!(picky.1.lock().unwrap().iter().all(|chars| *chars < 1_100), "no two long rows in one run");
+    let broken = std::sync::Arc::new(Picky("", Default::default()));
+    let db = plain.with_embedder(broken.clone());
+    plain_event_vectors_forgotten(&db);
+    assert_eq!(db.embed_pending(100), 0);
+    assert!(broken.1.lock().unwrap().len() < 12, "it stops asking");
+}
+
+fn plain_event_vectors_forgotten(db: &Db) {
+    db.with_conn("test.forget", |conn| conn.execute("DELETE FROM vector_models", [])).unwrap();
+}
+
 #[test]
 fn search_still_works_with_no_model_loaded() {
     let db = Db::open_in_memory(clock(1000)).unwrap();
