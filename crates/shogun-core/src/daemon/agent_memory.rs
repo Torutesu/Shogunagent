@@ -59,6 +59,8 @@ const RECALL_EXCERPT_CHARS: usize = 600;
 const RECALL_ITEMS_PER_KIND: usize = 12;
 /// Most deadline / format revisions a recall reports.
 const RECALL_REVISIONS: usize = 8;
+/// Evidence rows whose room items and facts may not use, up to two fifths of the budget.
+const RESERVED_EVIDENCE: usize = 3;
 /// Recent rows of the same thread a new body is compared against for the near-duplicate collapse.
 const NEAR_DUP_RECENT_ROWS: usize = 32;
 
@@ -67,6 +69,31 @@ const NEAR_DUP_RECENT_ROWS: usize = 32;
 fn receipt_hash(idempotency_key: &str) -> String {
     let digest = Sha256::digest(idempotency_key.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The receipt of one agent's key. A key belongs to the agent and namespace that used it: two
+/// agents that both say `task-1` are two writes, and neither learns of the other's.
+fn own_receipt_hash(ctx: &WriteContext, idempotency_key: &str) -> String {
+    receipt_hash(&format!("v2\0{}\0{}\0{idempotency_key}", ctx.actor_sql(), ctx.namespace_sql()))
+}
+
+/// Whether `new` only re-spaces or re-punctuates `old`. A changed word, date, amount or "not" is
+/// new evidence however similar the rest is.
+fn same_words(new: &str, old: &str) -> bool {
+    fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+        text.split_whitespace()
+            .map(|word| {
+                let mark = |c: char| ".,;:!?、。，．！？；：\"'`“”‘’「」『』()（）-–—…*_".contains(c);
+                // The marks inside and in front of a number are part of it (1.5, -5, 6/24), and
+                // signs always count (✅, >, %, !=).
+                match word.contains(|c: char| c.is_numeric()) {
+                    true => word.trim_end_matches(mark).to_lowercase(),
+                    false => word.chars().filter(|c| !mark(*c)).flat_map(char::to_lowercase).collect(),
+                }
+            })
+            .filter(|word| !word.is_empty())
+    }
+    words(new).eq(words(old))
 }
 
 /// The E4 build's `memory_markers` key family: `ingest:<sha256(key)[..16] hex>` held the item
@@ -100,12 +127,26 @@ pub fn parse_actor(raw: &str) -> Result<Actor, String> {
     parsed.map_err(|_| "invalid_actor".to_string())
 }
 
-fn read_receipt(conn: &Connection, hash: &str, legacy_key: Option<&str>) -> Result<Option<Vec<i64>>, rusqlite::Error> {
-    let stored: Option<String> = conn
-        .query_row("SELECT event_ids FROM ingest_receipts WHERE idempotency_key_hash = ?1", [hash], |r| r.get(0))
-        .optional()?;
-    if let Some(stored) = stored {
-        return Ok(Some(serde_json::from_str::<Vec<i64>>(&stored).unwrap_or_default()));
+/// The events of a key this writer already used: under `hash`, or under `shared`, the hash of the
+/// key alone that builds before 0.3 stored, when the writer is the same.
+fn read_receipt(
+    conn: &Connection,
+    hash: &str,
+    shared: Option<&str>,
+    ctx: &WriteContext,
+    legacy_key: Option<&str>,
+) -> Result<Option<Vec<i64>>, rusqlite::Error> {
+    for (hash, any_writer) in std::iter::once((hash, true)).chain(shared.map(|hash| (hash, false))) {
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT event_ids FROM ingest_receipts WHERE idempotency_key_hash = ?1 AND (?2 OR actor = ?3)",
+                params![hash, any_writer, ctx.actor_sql()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(stored) = stored {
+            return Ok(Some(serde_json::from_str::<Vec<i64>>(&stored).unwrap_or_default()));
+        }
     }
     match legacy_key {
         Some(key) => read_legacy_receipt(conn, key),
@@ -203,12 +244,17 @@ impl Db {
 
     fn ingest_with_dedup(&self, request: &IngestRequest, policy: IngestDedup) -> Result<IngestOutcome, String> {
         let ctx = write_context(request)?;
-        let hash = receipt_hash(&request.idempotency_key);
-        let (hash, legacy_key) = match policy {
-            IngestDedup::NearDuplicates => (hash, Some(legacy_marker_key(&request.idempotency_key))),
+        let shared = receipt_hash(&request.idempotency_key);
+        let (hash, shared, legacy_key) = match policy {
+            IngestDedup::NearDuplicates => (
+                own_receipt_hash(&ctx, &request.idempotency_key),
+                Some(shared),
+                // Those markers name no writer, so a limited reader is not told of them.
+                (!shogun_memory::actor::is_limited()).then(|| legacy_marker_key(&request.idempotency_key)),
+            ),
             // A stored prefix cannot collide with any ordinary 64-hex receipt, even when a
             // caller chooses a key that looks like a snapshot key. Keep old receipts intact.
-            IngestDedup::SnapshotVersions => (format!("snapshot:v2:{hash}"), None),
+            IngestDedup::SnapshotVersions => (format!("snapshot:v2:{shared}"), None, None),
         };
         let now = self.now_ms();
         let native_thread = request.thread_key.as_deref();
@@ -224,7 +270,7 @@ impl Db {
                 conn.execute_batch("BEGIN IMMEDIATE")?;
             }
             let outcome = (|| -> Result<IngestOutcome, rusqlite::Error> {
-                if let Some(ids) = read_receipt(conn, &hash, legacy_key.as_deref())? {
+                if let Some(ids) = read_receipt(conn, &hash, shared.as_deref(), &ctx, legacy_key.as_deref())? {
                     return Ok(IngestOutcome {
                         event_ids: ids,
                         replayed: true,
@@ -253,6 +299,7 @@ impl Db {
                         IngestDedup::NearDuplicates => {
                             let candidates: Vec<dedup::Recent<'_>> = recents
                                 .iter()
+                                .filter(|(_, content)| same_words(&item.content, content))
                                 .map(|(content_hash, content)| dedup::Recent { content_hash, content })
                                 .collect();
                             dedup::decide_hash(&item.content, &candidates, |_| fresh.clone())
@@ -336,7 +383,8 @@ impl Db {
     ) -> Result<shogun_mcp::capture_ingest_api::CaptureOutcome, String> {
         use shogun_mcp::capture_ingest_api::{CaptureKind, CaptureOutcome};
         let ctx = shogun_memory::actor::current_write();
-        let hash = format!("capture:v1:{}", receipt_hash(&request.idempotency_key));
+        let shared = format!("capture:v1:{}", receipt_hash(&request.idempotency_key));
+        let hash = format!("capture:v2:{}", own_receipt_hash(&ctx, &request.idempotency_key));
         let now = self.now_ms();
         let content_hash = event_log::content_hash(&request.text);
         let ev = NewEvent {
@@ -361,7 +409,7 @@ impl Db {
                     conn.execute_batch("BEGIN IMMEDIATE")?;
                 }
                 let outcome = (|| -> Result<CaptureOutcome, rusqlite::Error> {
-                    let stored = read_receipt(conn, &hash, None)?.and_then(|ids| ids.first().copied());
+                    let stored = read_receipt(conn, &hash, Some(&shared), &ctx, None)?.and_then(|ids| ids.first().copied());
                     if let Some(event_id) = stored {
                         return Ok(CaptureOutcome { event_id, deduplicated: false, replayed: true });
                     }
@@ -413,8 +461,12 @@ impl Db {
                 fact_values::rows_for(conn, &request.query, &ids, scope, shogun_mcp::source_policy::current_allows_source)
             })
             .map_err(|_| "recall_unavailable".to_string())?;
-        let revisions = fact_values::resolve(rows.clone());
-        let mut outcome = cut_to_budget(items, pack.facts, revisions.iter().map(wire_revision).collect(), pack.evidence, request.budget_tokens);
+        let mut revisions = fact_values::resolve(rows.clone());
+        // What was asked about first; the rest only came up in the evidence.
+        revisions.sort_by_key(|r| !fact_values::asks_about(&request.query, &r.subject_key));
+        let asked = revisions.iter().filter(|r| fact_values::asks_about(&request.query, &r.subject_key)).count();
+        let wire = revisions.iter().map(wire_revision).collect();
+        let mut outcome = cut_to_budget(items, pack.facts, (wire, asked), pack.evidence, request.budget_tokens);
         for evidence in &mut outcome.evidence {
             evidence.outdated = outdated_in(evidence.event_id, &rows, &revisions);
         }
@@ -447,6 +499,11 @@ fn outdated_in(id: i64, rows: &[fact_values::Row], revisions: &[fact_values::Rev
         let Some(revision) = revisions.iter().find(|r| r.subject_key == row.subject_key && r.attribute == row.attribute) else {
             continue;
         };
+        // The source that also states the current value knows of the change: a thread with its history.
+        let knows = |side: &fact_values::Side| rows.iter().any(|r| r.event_id == id && r.subject_key == row.subject_key && r.attribute == row.attribute && side.value.same_as(&r.value));
+        if revision.current.as_ref().is_some_and(knows) {
+            continue;
+        }
         if revision.superseded.iter().any(|side| side.value.same_as(&row.value)) {
             let value = OutdatedValue {
                 subject: revision.subject.clone(),
@@ -583,39 +640,58 @@ fn item_text(item: &RecallItem) -> String {
 }
 
 /// Cut the recall to `budget_tokens` with the fusion estimator: revisions (what the rest of the
-/// answer has to be read against), items (High, then Medium), High facts, `possibly:` facts, then evidence. Anything left out marks the answer truncated; the
-/// returned estimate never exceeds the budget.
+/// answer has to be read against; the first `asked` of them are about the question), items (High, then Medium), High facts, `possibly:` facts, then evidence. All
+/// but the asked revisions leave room for the best evidence, or a few long notes would be the whole answer. Anything
+/// left out marks the answer truncated; the returned estimate never exceeds the budget.
 pub fn cut_to_budget(
     items: Vec<RecallItem>,
     facts: Vec<String>,
-    revisions: Vec<RecallRevision>,
+    (revisions, asked): (Vec<RecallRevision>, usize),
     evidence: Vec<crate::context::Evidence>,
     budget_tokens: usize,
 ) -> RecallOutcome {
     let estimator = HeuristicEstimator::default();
     let mut outcome = RecallOutcome::default();
+    // A withheld connection's recall has no meeting or screen-text evidence (2026-10-20).
+    let evidence: Vec<_> = evidence.into_iter().filter(|e| shogun_mcp::source_policy::current_allows_source(&e.source)).collect();
+    let evidence_line = |e: &crate::context::Evidence| format!("{} {} {}", e.source, e.title.as_deref().unwrap_or_default(), e.excerpt);
+    let best: usize = evidence.iter().take(RESERVED_EVIDENCE).map(|e| estimator.count(&evidence_line(e)).max(1)).sum();
+    let reserved = best.min(budget_tokens * 2 / 5);
     let mut used = 0usize;
-    let mut take = |text: &str| -> bool {
+    let mut take = |text: &str, reserved: usize| -> bool {
         let cost = estimator.count(text).max(1);
-        if used + cost > budget_tokens {
+        if used + cost + reserved > budget_tokens {
             return false;
         }
         used += cost;
         true
     };
-    for revision in revisions {
+    let revision_line = |revision: &RecallRevision| {
         let mut line = format!("{} {}", revision.subject, revision.attribute);
         for side in revision.current.iter().chain(&revision.conflicting).chain(&revision.superseded) {
             line.push_str(&format!(" {} {}", side.value, side.quote));
         }
-        if outcome.revisions.len() < RECALL_REVISIONS && take(&line) {
-            outcome.revisions.push(revision);
-        } else {
+        line
+    };
+    for (index, mut revision) in revisions.into_iter().enumerate() {
+        let reserved = if index < asked { 0 } else { reserved };
+        if outcome.revisions.len() >= RECALL_REVISIONS {
             outcome.truncated = true;
+            break;
+        }
+        if take(&revision_line(&revision), reserved) {
+            outcome.revisions.push(revision);
+            continue;
+        }
+        outcome.truncated = true;
+        // The value that stands matters more than its history.
+        revision.superseded.clear();
+        if take(&revision_line(&revision), reserved) {
+            outcome.revisions.push(revision);
         }
     }
     for item in items {
-        if take(&item_text(&item)) {
+        if take(&item_text(&item), reserved) {
             outcome.items.push(item);
         } else {
             outcome.truncated = true;
@@ -624,26 +700,21 @@ pub fn cut_to_budget(
     let (possibly, facts): (Vec<String>, Vec<String>) =
         facts.into_iter().partition(|fact| fact.starts_with(POSSIBLY_PREFIX));
     for fact in facts {
-        if take(&fact) {
+        if take(&fact, reserved) {
             outcome.facts.push(fact);
         } else {
             outcome.truncated = true;
         }
     }
     for fact in possibly {
-        if take(&fact) {
+        if take(&fact, reserved) {
             outcome.possibly.push(fact);
         } else {
             outcome.truncated = true;
         }
     }
     for evidence in evidence {
-        // A withheld connection's recall has no meeting or screen-text evidence (2026-10-20).
-        if !shogun_mcp::source_policy::current_allows_source(&evidence.source) {
-            continue;
-        }
-        let line = format!("{} {} {}", evidence.source, evidence.title.as_deref().unwrap_or_default(), evidence.excerpt);
-        if take(&line) {
+        if take(&evidence_line(&evidence), 0) {
             outcome.evidence.push(RecallEvidence {
                 event_id: evidence.event_id,
                 ts_ms: evidence.ts,
@@ -696,6 +767,78 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_date_amount_or_negation_is_a_new_event() {
+        let note = "Status for the team: the Kestrel proposal deadline is June 18, the budget is $150,000, the vendor review is done, \
+                    Mira stays the owner of the slides, and the launch plan is approved by finance and legal as of this week.";
+        for (key, (from, to)) in [("June 18", "June 24"), ("$150,000", "$250,000"), ("is approved", "is not approved"), ("Mira", "Mora")].iter().enumerate() {
+            let db = db();
+            db.agent_ingest(&request("k0", &[note])).unwrap();
+            let edited = db.agent_ingest(&request(&format!("k{}", key + 1), &[&note.replace(from, to)])).unwrap();
+            assert_eq!((edited.inserted, edited.near_duplicates), (1, 0), "{from} -> {to}");
+            let respaced = db.agent_ingest(&request("again", &[&note.replace(", the", ",  the")])).unwrap();
+            assert_eq!(respaced.inserted, 0);
+        }
+        assert!(!same_words("gate ✅ > 2%", "gate ❌ > 2%") && !same_words("if a == b", "if a != b"));
+        assert!(!same_words("budget 1.5M", "budget 15M") && !same_words("grew -5%", "grew 5%"));
+    }
+
+    #[test]
+    fn an_idempotency_key_belongs_to_the_agent_that_used_it() {
+        let db = db();
+        let ask = |actor: &str, text: &str| {
+            let mut request = request("task-1", &[text]);
+            request.actor = actor.into();
+            db.agent_ingest(&request).unwrap()
+        };
+        let codex = ask("agent:codex", "Kestrel brief drafted");
+        let cursor = ask("agent:cursor", "Osprey slides exported");
+        assert!(!cursor.replayed && cursor.inserted == 1 && cursor.event_ids != codex.event_ids, "{cursor:?}");
+        assert!(ask("agent:codex", "Kestrel brief drafted").replayed);
+        // A receipt stored before keys were per agent still answers its own writer only.
+        let ctx = WriteContext::world(Actor::agent("codex").unwrap());
+        db.with_conn("old", |c| write_receipt(c, &receipt_hash("task-0"), &ctx, None, &[codex.event_ids[0]], 1)).unwrap();
+        let old = |actor: &str| {
+            let mut request = request("task-0", &["Heron notes filed"]);
+            request.actor = actor.into();
+            db.agent_ingest(&request).unwrap().replayed
+        };
+        assert!(old("agent:codex") && !old("agent:cursor"));
+    }
+
+    #[test]
+    fn long_notes_leave_room_for_the_best_evidence_and_the_asked_project_comes_first() {
+        let evidence = |id: i64| crate::context::Evidence {
+            event_id: id, ts: 1, source: "agent".into(), title: None, excerpt: "Kestrel deadline moved to June 24. ".repeat(8), frame_id: None,
+        };
+        let facts = (0..8).map(|n| format!("note {n} {}", "無関係な長いメモです。".repeat(40))).collect();
+        let cut = cut_to_budget(Vec::new(), facts, (Vec::new(), 0), vec![evidence(1), evidence(2)], 2_000);
+        assert_eq!(cut.evidence.len(), 2, "{cut:?}");
+        assert!(cut.truncated && cut.used_tokens <= 2_000 && !cut.facts.is_empty());
+        // Nor do changes of projects nobody asked about.
+        let revision = |n: i64| RecallRevision {
+            subject: format!("Project {n}"), attribute: "deadline",
+            current: Some(StatedValue { value: "June 24".into(), event_id: n, ts_ms: 1, quote: "moved to June 24 ".repeat(10) }),
+            conflicting: Vec::new(), superseded: Vec::new(),
+        };
+        let cut = |asked| cut_to_budget(Vec::new(), Vec::new(), ((10..18).map(revision).collect(), asked), vec![evidence(1)], 300);
+        assert!(!cut(0).evidence.is_empty() && !cut(0).revisions.is_empty() && cut(0).used_tokens <= 300);
+        assert!(cut(8).evidence.is_empty(), "what was asked about comes first");
+
+        let db = db();
+        let names = ["Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir", "Ginkgo", "Hazel", "Ivy"];
+        for (n, name) in names.iter().enumerate() {
+            let text = format!("The {name} deadline moved from June 1 to June 2. Zephyr depends on {name}.");
+            db.agent_ingest(&request(&format!("n{n}"), &[&text])).unwrap();
+        }
+        let thread = "The Zephyr deadline moved from June 10 to June 18. The Zephyr deadline moved from June 18 to June 24.";
+        let id = db.agent_ingest(&request("z", &[thread])).unwrap().event_ids[0];
+        let found = db.agent_recall(&recall_request(&json!({ "query": "Zephyr deadline", "budget_tokens": 4000 })).unwrap()).unwrap();
+        assert_eq!(found.revisions[0].subject, "Zephyr", "{:?}", found.revisions);
+        let source = found.evidence.iter().find(|e| e.event_id == id).unwrap();
+        assert!(source.outdated.is_empty(), "the mail that announces the change is not outdated: {source:?}");
+    }
+
+    #[test]
     fn versioned_snapshot_does_not_replay_legacy_or_older_snapshot_receipts() {
         let db = db();
         let original = db.agent_ingest(&request("old-snapshot", &["Synthetic launch deadline: April 20."])).unwrap();
@@ -719,7 +862,7 @@ mod tests {
         assert!(replay.replayed);
         assert_eq!(replay.event_ids, repaired.event_ids);
         let old = db.with_conn("old-snapshot-receipt", |c| read_receipt(c,
-            &format!("snapshot:v1:{}", receipt_hash(&revised_request.idempotency_key)), None)).unwrap();
+            &format!("snapshot:v1:{}", receipt_hash(&revised_request.idempotency_key)), None, &WriteContext::owner(), None)).unwrap();
         assert_eq!(old, Some(original.event_ids), "old snapshot receipt stays intact");
     }
 

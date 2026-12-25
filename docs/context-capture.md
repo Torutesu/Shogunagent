@@ -166,7 +166,7 @@ sources the caller may read, which value stands:
 | --- | --- |
 | "changed from June 18 to June 24" | June 24 stands. June 18 is outdated however late it is seen again, until a later change goes back to it |
 | "changed to June 24" (no old value) | June 24 stands over everything seen before it, earlier changes included. A different plain value seen later is a conflict |
-| Changed, changed back, then the first change seen again | A conflict: it may be the old mail or a new change |
+| Changed, changed back, then the first change seen again; or "changed to June 18" after a change moved on from June 18 | A conflict: it may be the old mail or a new change |
 | A labelled line edited in the same captured window | The latest line stands |
 | Two values and no change | A conflict with both sources. Recency never decides |
 | A proposal, question, negation or condition | Nothing: it is not a change |

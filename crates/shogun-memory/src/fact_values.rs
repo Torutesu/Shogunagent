@@ -124,6 +124,18 @@ const FORMATS: &[(&str, &str)] = &[
 const NOT_SETTLED_JA: &[&str] = &[
     "かも", "可能性", "ない", "なかった", "ません", "たい", "ください", "下さい", "もし", "たら", "れば", "なら",
     "検討", "予定", "提案", "希望", "べき", "案で", "でしょうか", "ですか", "ますか", "だった", "でした", "以前", "変更前",
+    "おらず", "ずに", "場合", "方がい", "ほうがい", "見込み", "かどうか", "たか確認", "たかを", "たか分か", "たかわか", "と思", "される", "はずで",
+];
+/// Set phrases around a statement that hold a word of the lists above and decide nothing.
+const COURTESY: &[&str] = &[
+    "ご確認ください", "ご確認下さい", "ご了承ください", "ご了承下さい", "ご注意ください", "ご対応ください", "ご承知おきください",
+    "as requested", "as you requested", "as you asked", "as proposed", "as suggested",
+    "once again", "once more",
+];
+/// Common headings inside one project's document, besides [`HEADING_TAIL`] and [`GENERIC_SUBJECTS`].
+const SECTIONS: &[&str] = &[
+    "details", "dates", "and", "key", "milestones", "next", "steps", "tasks", "todo", "goals", "background", "context",
+    "risks", "scope", "deliverables", "requirements", "概要", "日程", "詳細", "スケジュール", "提出", "要件", "予定", "目的", "背景", "進捗",
 ];
 /// A change that has happened.
 const CHANGED_JA: &[&str] = &[
@@ -136,7 +148,8 @@ const CHANGE_WORDS_JA: &[&str] = &["変更", "変わ", "延期", "延長", "前�
 const NOT_SETTLED_EN: &[&str] = &[
     "not", "never", "if", "unless", "might", "could", "would", "should", "can", "cannot", "propose", "proposed",
     "proposing", "proposal's", "suggest", "suggested", "request", "requested", "want", "wants", "ask", "asked",
-    "consider", "considering", "maybe", "perhaps", "will", "previously", "originally", "previous", "original", "old",
+    "consider", "considering", "maybe", "perhaps", "will", "previously", "originally", "previous", "original", "old", "whether", "once", "pending", "assuming", "tentative", "tentatively", "doubt",
+    "unsure", "unclear", "rumored",
 ];
 const CHANGED_EN: &[&str] = &[
     "moved", "changed", "pushed", "extended", "postponed", "rescheduled", "shifted", "updated", "delayed",
@@ -144,7 +157,7 @@ const CHANGED_EN: &[&str] = &[
 
 /// Words that name no particular project.
 const GENERIC_SUBJECTS: &[&str] = &[
-    "", "it", "this", "that", "a", "new", "current", "final", "next", "update", "plan", "status", "brief", "manager",
+    "", "it", "this", "that", "these", "those", "the", "a", "an", "our", "their", "my", "your", "his", "her", "its", "new", "current", "final", "next", "update", "plan", "status", "brief", "manager",
     "overview", "summary", "timeline", "schedule", "proposal", "submission", "file", "document", "この", "その", "本件",
     "今回", "新しい", "最新", "提案書", "資料", "書類", "上記", "下記", "旧", "新", "元", "当初", "従来", "前回",
 ];
@@ -235,9 +248,27 @@ fn strip_ordinal(s: &str) -> &str {
     }
 }
 
-/// An absolute date at the start of `s`, and what follows it. Weekdays and "tomorrow" are not
-/// read: captured text does not say which day it was written on.
+/// `s` after a weekday ("Thursday, ", "Wed", "水曜日"), if it starts with one.
+fn after_weekday(s: &str) -> Option<&str> {
+    const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    if let Some(rest) = s.strip_prefix(['月', '火', '水', '木', '金', '土', '日']) {
+        return Some(rest.strip_prefix("曜日").or_else(|| rest.strip_prefix('曜')).unwrap_or(rest));
+    }
+    let n = s.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let word = s[..n].to_ascii_lowercase();
+    (n >= 3 && DAYS.iter().any(|day| day.starts_with(&word))).then(|| s[n..].strip_prefix('.').unwrap_or(&s[n..]))
+}
+
+/// An absolute date at the start of `s`, with the weekday written beside it, and what follows.
+/// A weekday alone or "tomorrow" is not read: captured text does not say which day it was written.
 fn read_date(s: &str) -> Option<(Value, &str)> {
+    let s = after_weekday(s).filter(|rest| rest.starts_with([',', ' '])).map_or(s, |rest| rest.trim_start_matches([',', ' ']));
+    let (value, rest) = read_plain_date(s)?;
+    let after = rest.trim_start().strip_prefix(['(', '（']).and_then(after_weekday).and_then(|r| r.strip_prefix([')', '）']));
+    Some((value, after.unwrap_or(rest)))
+}
+
+fn read_plain_date(s: &str) -> Option<(Value, &str)> {
     let done = |key: String, rest: &str| {
         let text = s[..s.len() - rest.len()].trim().to_string();
         Some((Value { text, key }, &s[s.len() - rest.len()..]))
@@ -380,12 +411,25 @@ fn heading(sentence: &str) -> Option<String> {
     None
 }
 
+/// A heading such as "# Overview", under whatever project the document is about.
+fn general_heading(lower: &str) -> bool {
+    let mut words = lower.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    words.all(|word| {
+        HEADING_TAIL.contains(&word) || GENERIC_SUBJECTS.contains(&word) || SECTIONS.contains(&word)
+    })
+}
+
 fn has_word(lower: &str, words: &[&str]) -> bool {
     lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '\'')).any(|w| words.contains(&w) || w.ends_with("n't"))
 }
 
 fn settled(lower: &str) -> bool {
+    let plain = COURTESY.iter().fold(lower.to_string(), |text, phrase| text.replace(phrase, ""));
+    // "変更されましたので、遅れる場合は…": what follows from the change does not make it uncertain.
+    let lower = ["ので", "ため、"].iter().filter_map(|so| plain.split_once(so)).map(|(told, _)| told)
+        .find(|told| CHANGED_JA.iter().any(|w| told.contains(w))).unwrap_or(&plain);
     !lower.ends_with(['?', '？'])
+        && !lower.trim_end_matches(['。', '.', ' ']).ends_with('か')
         && !NOT_SETTLED_JA.iter().any(|p| lower.contains(p))
         && !has_word(lower, NOT_SETTLED_EN)
         && !lower.contains("may be")
@@ -394,12 +438,46 @@ fn settled(lower: &str) -> bool {
 
 enum Subject {
     Named(String),
+    /// In brackets before the attribute word: the project, unless a heading names it.
+    Tag(String),
     Unnamed,
     /// The text says this is not the current value, or the cue is part of another word.
     Unusable,
 }
 
+/// Bracketed tags that name no project ("【重要】Mercuryの提出期限").
+const TAGS: &[&str] = &[
+    "重要", "至急", "緊急", "連絡", "ご連絡", "業務連絡", "お知らせ", "更新", "共有", "変更", "再送", "リマインド", "リマインダー",
+    "注意", "訂正", "確認", "要確認", "社外秘", "社内", "転送", "fyi", "urgent", "important", "reminder", "update",
+];
+
+/// `name` without words that say how new the notice is. "New" goes only in lower case: New York.
+fn without_notice(mut name: &str) -> &str {
+    while let Some((word, rest)) = name.split_once(' ') {
+        let notice = ["fyi", "fyi:", "reminder", "reminder:"].contains(&word.to_ascii_lowercase().as_str())
+            || ["new", "updated", "revised", "latest", "current"].contains(&word);
+        if !notice {
+            break;
+        }
+        name = rest.trim_start();
+    }
+    name
+}
+
 fn subject_before(before: &str) -> Subject {
+    // "【重要】Mercuryの…", "Mercury [EXT] …", "【Mercury】…": beside the brackets if anything is.
+    let mut before = before;
+    if let Some((head, rest)) = before.rsplit_once(['】', ']']) {
+        let (outside, tag) = head.rsplit_once(['【', '[']).unwrap_or(("", head));
+        if !rest.trim().is_empty() {
+            before = rest;
+        } else if !outside.trim_matches(['-', '*', '・', '•', '#', ' ']).is_empty() {
+            before = outside;
+        } else {
+            let name = named(tag).filter(|name| before.contains('】') && !TAGS.contains(&name.to_lowercase().as_str()));
+            return name.map_or(Subject::Unnamed, Subject::Tag);
+        }
+    }
     let clause = before.rsplit([':', '、', ',', ';', '「', '」', '。']).next().unwrap_or(before);
     let clause = clause.trim_start_matches(['-', '*', '・', '•', '#', ' ']);
     if clause.trim().is_empty() {
@@ -417,10 +495,33 @@ fn subject_before(before: &str) -> Subject {
     }
     // "I heard the Mercury deadline …": the name follows the article.
     let owner = lower.rfind("the ").filter(|at| *at == 0 || lower[..*at].ends_with(' ')).map_or(owner, |at| &owner[at + 4..]);
-    match named(owner) {
+    match named(without_notice(owner.trim())) {
         Some(name) => Subject::Named(name),
         None => Subject::Unnamed,
     }
+}
+
+/// "We moved the Mercury deadline to …": the text between the verb and the attribute word, when
+/// the deadline is what was moved. "We pushed the launch past the Mercury deadline to …" is not.
+fn moved_object(before: &str) -> Option<&str> {
+    const NOT_DONE: &[&str] = &["nobody", "no", "none", "nearly", "almost", "wrongly", "had"];
+    const NOT_THE_OBJECT: &[&str] =
+        &["from", "past", "to", "after", "before", "until", "beyond", "for", "with", "and", "or", "by", "ahead", "the", "our", "of"];
+    let mut at = 0;
+    for word in before.split_inclusive(' ') {
+        at += word.len();
+        let word = word.trim().to_ascii_lowercase();
+        if NOT_DONE.contains(&word.as_str()) {
+            return None;
+        }
+        if CHANGED_EN.contains(&word.as_str()) {
+            let object = &before[at..];
+            // The article before the name is the only one.
+            let plain = object.split_whitespace().skip(1).all(|w| !NOT_THE_OBJECT.contains(&w.to_ascii_lowercase().as_str()));
+            return plain.then_some(object);
+        }
+    }
+    None
 }
 
 /// One clause that holds an attribute word.
@@ -466,8 +567,14 @@ fn read_clause(clause: &str) -> Option<(Subject, Attribute, Form, Value, Option<
     // English: "[was] moved [back] [from A] to B [from A]".
     let lower_rest = rest.to_ascii_lowercase();
     let first = lower_rest.split(' ').next().unwrap_or_default();
-    if CHANGED_EN.contains(&first) || lower_rest.starts_with("brought forward") {
-        let mut tail = &rest[if first == "brought" { "brought".len() } else { first.len() }..];
+    // "We moved the deadline [from A] to B": the verb came first.
+    let moved = moved_object(&clause[..start]).filter(|_| !verb && ["from", "to", "until"].contains(&first));
+    let verb_first = moved.is_some();
+    if let Some(object) = moved {
+        subject = subject_before(object);
+    }
+    if verb_first || CHANGED_EN.contains(&first) || lower_rest.starts_with("brought forward") {
+        let mut tail = &rest[if verb_first { 0 } else { first.len() }..];
         for filler in [" back", " out", " up", " forward"] {
             tail = tail.strip_prefix(filler).unwrap_or(tail);
         }
@@ -478,7 +585,7 @@ fn read_clause(clause: &str) -> Option<(Subject, Attribute, Form, Value, Option<
             let (new, _) = read_value(attribute, tail.strip_prefix("back ").unwrap_or(tail).strip_prefix("to ")?)?;
             return Some((subject, attribute, Form::Change, new, Some(old)));
         }
-        let (new, tail) = read_value(attribute, tail.strip_prefix("to ")?)?;
+        let (new, tail) = read_value(attribute, tail.strip_prefix("to ").or_else(|| tail.strip_prefix("until "))?)?;
         let old = tail.trim_start_matches([',', ' ', '(']).strip_prefix("from ").and_then(|t| read_value(attribute, t));
         return Some((subject, attribute, Form::Change, new, old.map(|(old, _)| old)));
     }
@@ -488,6 +595,12 @@ fn read_clause(clause: &str) -> Option<(Subject, Attribute, Form, Value, Option<
     if let Some(next) = ["→", "->", "⇒"].iter().find_map(|arrow| tail.strip_prefix(arrow)) {
         let (new, _) = read_value(attribute, next)?;
         return Some((subject, attribute, Form::Change, new, Some(value)));
+    }
+    // "June 24 (was June 18)" too.
+    let lower_tail = tail.to_ascii_lowercase();
+    if let Some(was) = ["(was ", "(formerly ", "(from "].iter().find(|was| lower_tail.starts_with(**was)) {
+        let (old, _) = read_value(attribute, &tail[was.len()..])?;
+        return Some((subject, attribute, Form::Change, value, Some(old)));
     }
     if CHANGE_WORDS_JA.iter().any(|w| tail.contains(w)) {
         // Japanese: "AからBに変更された" / "Bに変更された"; a change that has not happened is skipped.
@@ -514,16 +627,25 @@ pub fn extract(text: &str) -> Vec<Stated> {
         return out;
     }
     let mut document: Option<String> = None;
+    // How deep the heading that named it is (0: a "Project: X" line, for the whole document).
+    let mut depth = 0;
+    let mut code = false;
     for sentence in sentences(text) {
         let folded = fold(sentence);
         // A quoted mail repeats what was said before.
         if folded.starts_with('>') {
             continue;
         }
+        code ^= folded.starts_with("```");
         let lower = folded.to_ascii_lowercase();
         if find_cue(&lower).is_none() {
+            let hashes = folded.bytes().take_while(|b| *b == b'#').count();
             if let Some(name) = heading(&folded) {
                 document = Some(name);
+                depth = hashes;
+            } else if hashes > 0 && hashes <= depth && !code && folded[hashes..].starts_with(' ') && !general_heading(&lower) {
+                // Another topic at the same level: what follows is not this project's.
+                document = None;
             }
             continue;
         }
@@ -547,6 +669,7 @@ pub fn extract(text: &str) -> Vec<Stated> {
                     sentence_subject = Some(name.clone());
                     Some(name)
                 }
+                Subject::Tag(name) => sentence_subject.clone().or_else(|| document.clone()).or(Some(name)),
                 _ => sentence_subject.clone().or_else(|| document.clone()),
             };
             if old.as_ref().is_some_and(|old| Value::same(&old.key, &value.key)) {
@@ -673,6 +796,15 @@ fn resolve_one(rows: &[Row]) -> Option<Revision> {
     let mut live: Vec<Side> = Vec::new();
     let mut superseded: Vec<Side> = Vec::new();
 
+    // When a change was first told: the same change again may be the old mail seen again.
+    let first_told = |c: &Row| {
+        let old = |r: &Row| r.old.as_ref().map(|v| v.key.clone());
+        let same_change = |e: &&&Row| same(&e.value, &c.value) && match (&e.old, &c.old) {
+            (Some(a), Some(b)) => same(a, b),
+            _ => old(e) == old(c),
+        };
+        changes.iter().find(same_change).map_or((c.ts, c.event_id), |e| (e.ts, e.event_id))
+    };
     // The changes' results that no other change moved on from.
     let mut heads: Vec<&Row> = changes
         .iter()
@@ -690,8 +822,18 @@ fn resolve_one(rows: &[Row]) -> Option<Revision> {
         heads.extend(last_new.map(|(_, c)| *c));
     }
     // "Extended to July 1" names no old value: it moves on from every change seen before it.
-    if let Some(bare) = heads.iter().filter(|c| c.old.is_none()).map(|c| (c.ts, c.event_id)).max() {
-        heads.retain(|c| (c.ts, c.event_id) >= bare);
+    let last_head = heads.iter().copied().max_by_key(|c| (c.ts, c.event_id));
+    if let Some(bare) = heads.iter().filter(|c| c.old.is_none()).map(|c| first_told(c)).max() {
+        heads.retain(|c| first_told(c) >= bare);
+        // Told again after a newer one: the old notice, or a change back. Both stand.
+        heads.extend(last_head.filter(|last| !heads.iter().any(|h| same(&h.value, &last.value))));
+    }
+    // "Changed to June 18" after a change moved on from June 18, and never told before: the newest
+    // word and the change disagree.
+    if let Some(back) = changes.iter().copied().max_by_key(|c| first_told(c)) {
+        if back.old.is_none() && !heads.iter().any(|h| same(&h.value, &back.value)) {
+            heads.push(back);
+        }
     }
     for head in &heads {
         add(&mut live, side(head));
@@ -706,7 +848,7 @@ fn resolve_one(rows: &[Row]) -> Option<Revision> {
             add(&mut superseded, side(change));
         }
     }
-    let last_change = heads.iter().map(|r| (r.ts, r.event_id)).max();
+    let last_change = heads.iter().map(|r| first_told(r)).max();
     for row in rows.iter().copied().filter(|r| r.form != Form::Change) {
         if live.iter().any(|s| same(&s.value, &row.value)) && last_change.is_some() {
             continue;
@@ -762,6 +904,11 @@ pub fn resolve(rows: Vec<Row>) -> Vec<Revision> {
         groups.entry((row.subject_key.clone(), row.attribute)).or_default().push(row);
     }
     groups.values().filter_map(|rows| resolve_one(rows)).collect()
+}
+
+/// Whether the question names the subject `key`.
+pub fn asks_about(query: &str, key: &str) -> bool {
+    mentions(&query.to_lowercase(), key)
 }
 
 fn mentions(query_lower: &str, key: &str) -> bool {

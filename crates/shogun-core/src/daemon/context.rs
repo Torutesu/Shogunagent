@@ -117,7 +117,13 @@ pub(super) struct ContextSummary {
     grounding: Option<Evidence>,
 }
 
+/// `text` with case, punctuation and spacing left out, to tell a repeat.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
 pub(super) fn rank_context_hits(
+    query: &str,
     query_terms: &[String],
     mut hits: Vec<shogun_memory::search::FederatedHit>,
     limit: usize,
@@ -138,6 +144,16 @@ pub(super) fn rank_context_hits(
             })
             .then_with(|| left.source_id.cmp(&right.source_id))
     });
+    // Repeats of one text under one title, and earlier copies of the question itself (agents save
+    // their prompts), go after everything that could answer it.
+    let mut seen = std::collections::HashSet::new();
+    let asked = plain(query);
+    let (repeats, mut hits): (Vec<_>, Vec<_>) = hits.into_iter().partition(|hit| {
+        let text = hit.excerpt.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        hit.source_kind == shogun_memory::search::FederatedSourceKind::Event
+            && (plain(&hit.excerpt) == asked || !seen.insert((hit.title.clone(), text)))
+    });
+    hits.extend(repeats);
     hits.truncate(limit);
     hits
 }
@@ -1104,7 +1120,7 @@ impl Db {
                 };
             }
         };
-        let mut hits = rank_context_hits(&query_plan.topical_terms, result.hits, max_hits);
+        let mut hits = rank_context_hits(query, &query_plan.topical_terms, result.hits, max_hits);
         // The zero-hit retry widens to 100 candidates per source — the most expensive search
         // this path can run, on exactly the vague questions where the first pass was already
         // slow. It only runs while the turn is still inside the retrieval budget; past it the
@@ -1123,7 +1139,7 @@ impl Db {
                 &options,
                 max_hits.saturating_mul(8).max(max_hits).min(100),
             ) {
-                hits = rank_context_hits(&query_plan.topical_terms, retry.hits, max_hits);
+                hits = rank_context_hits(query, &query_plan.topical_terms, retry.hits, max_hits);
             }
         }
         // A word like "deadline", "project" or "week" puts that kind of derived row first; it does
@@ -1142,7 +1158,7 @@ impl Db {
                 &options,
                 candidate_limit,
             ) {
-                for hit in rank_context_hits(&query_plan.topical_terms, wider.hits, max_hits) {
+                for hit in rank_context_hits(query, &query_plan.topical_terms, wider.hits, max_hits) {
                     let known = hits.iter().any(|h| h.source_kind == hit.source_kind && h.source_id == hit.source_id);
                     if !known && hits.len() < max_hits {
                         hits.push(hit);
