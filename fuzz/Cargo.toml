@@ -29,6 +29,10 @@ shogun-memory = { path = "../crates/shogun-memory" }
 [workspace]
 members = ["."]
 
+# The root manifest's patch: a workspace of its own does not inherit it.
+[patch.crates-io]
+refinery-core = { path = "../vendor/refinery-core" }
+
 [[bin]]
 name = "mcp_jsonrpc"
 path = "fuzz_targets/mcp_jsonrpc.rs"

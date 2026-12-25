@@ -33,6 +33,9 @@ run cargo clippy -p shogun-mcp --features desktop,server --all-targets
 run cargo clippy -p shogun-memory --features embed-local --all-targets
 run cargo clippy -p shogun-core -p shogun-cli --features shogun-core/daemon-server,shogun-core/embed-local,shogun-cli/embed-local --all-targets
 run cargo clippy -p memory-bench --features embed-local --all-targets
+# The nightly fuzz targets are a workspace of their own, which nothing else compiles before a merge.
+cp Cargo.lock fuzz/Cargo.lock
+run cargo check --manifest-path fuzz/Cargo.toml --bins
 run python3 scripts/check-desktop-gate.py --self-test
 run python3 scripts/check-desktop-gate.py
 
