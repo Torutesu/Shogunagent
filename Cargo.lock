@@ -2258,7 +2258,9 @@ dependencies = [
 
 [[package]]
 name = "refinery-core"
-version = "0.10.1"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6dcd7d13128daa119ee10014e286bc6face531eee4d5cb9d2e2c0e791ea63ce"
 dependencies = [
  "cfg-if",
  "log",

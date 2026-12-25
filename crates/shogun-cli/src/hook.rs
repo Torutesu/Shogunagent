@@ -1,8 +1,8 @@
-//! `shogun hook claude-code`: automatic context, installed by `shogun connect claude-code --auto`.
+//! `shogun hook <client>`: automatic context, installed by `shogun connect <client> --auto`.
 //!
-//! Claude Code runs it when the user submits a prompt and when Claude finishes. On a prompt it
-//! prints what the store holds about it (Claude Code adds that to the prompt) and saves the prompt;
-//! at the end of a turn it saves Claude's answer. So the next session, in this client or another,
+//! Claude Code and Codex run it, with the same input, when the user submits a prompt and when the
+//! agent finishes. On a prompt it prints what the store holds about it (the client puts that before
+//! its model) and saves the prompt; at the end of a turn it saves the agent's answer. So the next session, in this client or another,
 //! starts from the work instead of from zero.
 //!
 //! It never blocks a turn: any failure prints nothing and exits 0. What it keeps outside the
@@ -17,6 +17,13 @@ use sha2::{Digest, Sha256};
 use shogun_memory::search::lexical_terms;
 
 use crate::local::{write_private, Outcome, Store};
+
+/// The clients with these hooks, and what their users call them.
+const CLIENTS: [(&str, &str); 2] = [("claude-code", "Claude Code"), ("codex", "Codex")];
+
+pub fn title(client: &str) -> Option<&'static str> {
+    CLIENTS.iter().find(|(name, _)| *name == client).map(|(_, title)| *title)
+}
 
 /// The hook events used, both without a matcher.
 const EVENTS: [&str; 2] = ["UserPromptSubmit", "Stop"];
@@ -37,14 +44,16 @@ const ANSWER_WAIT: Duration = Duration::from_secs(8);
 /// Session files older than this are removed.
 const SESSION_DAYS: u64 = 14;
 
-/// The command Claude Code runs.
-pub fn command_line(exe: &str, home: Option<&str>) -> String {
+/// The command `client` runs.
+pub fn command_line(client: &str, exe: &str, home: Option<&str>) -> String {
     let home = home.map(|home| format!("SHOGUN_HOME={home} ")).unwrap_or_default();
-    format!("{home}{exe} hook claude-code")
+    format!("{home}{exe} hook {client}")
 }
 
 fn is_ours(hook: &Value) -> bool {
-    hook["command"].as_str().is_some_and(|c| c.contains("shogun") && c.ends_with(" hook claude-code"))
+    hook["command"].as_str().is_some_and(|c| {
+        c.contains("shogun") && CLIENTS.iter().any(|(client, _)| c.strip_suffix(client).is_some_and(|c| c.ends_with(" hook ")))
+    })
 }
 
 /// Our own entry in one of the event's groups. The group may hold the user's hooks too.
@@ -115,13 +124,14 @@ pub fn without_hooks(current: Option<&str>) -> Outcome<Option<String>> {
     if config == before { Ok(None) } else { pretty(&config) }
 }
 
-pub fn run() {
+pub fn run(client: &str) {
+    let Some(client) = CLIENTS.iter().find(|(name, _)| *name == client) else { return };
     let mut text = String::new();
     if std::io::stdin().lock().take(MAX_INPUT).read_to_string(&mut text).is_err() {
         return;
     }
     let Ok(input) = serde_json::from_str::<Value>(&text) else { return };
-    let _ = Turn::new(&input).map(|turn| turn.handle(&input));
+    let _ = Turn::new(client, &input).map(|turn| turn.handle(&input));
 }
 
 /// A name for a file made of a hash: neither a path nor a session id is written in clear.
@@ -131,6 +141,8 @@ fn key(text: &str) -> String {
 
 struct Turn {
     store: Store,
+    client: &'static str,
+    title: &'static str,
     session: String,
     folder: String,
     /// The folder's own name, for titles.
@@ -138,19 +150,19 @@ struct Turn {
 }
 
 impl Turn {
-    fn new(input: &Value) -> Option<Self> {
+    fn new((client, title): &(&'static str, &'static str), input: &Value) -> Option<Self> {
         let session = input["session_id"].as_str().filter(|s| !s.is_empty())?.to_string();
         let folder = input["cwd"].as_str().unwrap_or_default().to_string();
         let name = folder.rsplit('/').find(|part| !part.is_empty()).unwrap_or("a folder").chars().take(80).collect();
         let wait = if input["hook_event_name"] == "UserPromptSubmit" { PROMPT_WAIT } else { ANSWER_WAIT };
-        Some(Self { store: Store::home_within(wait).ok()?, session, folder, name })
+        Some(Self { store: Store::home_within(wait).ok()?, client, title, session, folder, name })
     }
 
     fn handle(&self, input: &Value) -> Outcome<()> {
         match input["hook_event_name"].as_str() {
             Some("UserPromptSubmit") => {
                 let prompt = input["prompt"].as_str().unwrap_or_default().trim();
-                // A command line for Claude Code itself says nothing about the work.
+                // A command line for the client itself says nothing about the work.
                 if prompt.is_empty() || prompt.starts_with('/') {
                     return Ok(());
                 }
@@ -192,13 +204,13 @@ impl Turn {
     fn save(&self, port: u16, verb: &str, text: &str) -> Outcome<Option<i64>> {
         let text: String = text.chars().take(MAX_SAVED_CHARS).collect();
         let mut own = self.own_events();
-        let reply = self.store.call(port, "claude-code", "/v1/memory/ingest", &json!({
-            "source": "claude-code",
-            "actor": "agent:claude-code",
-            "thread_key": format!("claude-code:{}", self.session),
+        let reply = self.store.call(port, self.client, "/v1/memory/ingest", &json!({
+            "source": self.client,
+            "actor": format!("agent:{}", self.client),
+            "thread_key": format!("{}:{}", self.client, self.session),
             "namespace": "world",
             "idempotency_key": format!("hook:{}:{}:{}", self.session, own.len(), key(&text)),
-            "events": [{ "content": text, "title": format!("Claude Code {verb} in {}", self.name) }],
+            "events": [{ "content": text, "title": format!("{} {verb} in {}", self.title, self.name) }],
         }))?;
         let id = reply["result"]["event_ids"][0].as_i64();
         if let Some(id) = id.filter(|id| !own.contains(id)) {
@@ -226,7 +238,7 @@ impl Turn {
         let own = self.own_events();
         let recall = self
             .store
-            .call(port, "claude-code", "/v1/memory/recall", &json!({
+            .call(port, self.client, "/v1/memory/recall", &json!({
                 "query": prompt.chars().take(1_000).collect::<String>(), "budget_tokens": RECALL_TOKENS,
             }))
             .map(|reply| reply["result"].clone())
@@ -238,7 +250,7 @@ impl Turn {
 
     fn last_answer(&self, port: u16) -> Option<Value> {
         let id: i64 = std::fs::read_to_string(self.store.path("folders").join(key(&self.folder))).ok()?.trim().parse().ok()?;
-        let reply = self.store.call(port, "claude-code", "/v1/memory/events", &json!({ "ids": [id] })).ok()?;
+        let reply = self.store.call(port, self.client, "/v1/memory/events", &json!({ "ids": [id] })).ok()?;
         Some(reply["events"][0].clone()).filter(|event| event["text"].is_string())
     }
 }
@@ -293,7 +305,9 @@ fn words(text: &str) -> std::collections::HashSet<String> {
 
 /// Whether an evidence row is an earlier prompt saved by this hook: a question, not a finding.
 fn is_prompt(evidence: &Value) -> bool {
-    evidence["title"].as_str().is_some_and(|title| title.starts_with("Claude Code asked in "))
+    evidence["title"].as_str().is_some_and(|title| {
+        CLIENTS.iter().any(|(_, client)| title.strip_prefix(client).is_some_and(|rest| rest.starts_with(" asked in ")))
+    })
 }
 
 /// The block for the prompt; `None` when the store holds nothing that bears on it.

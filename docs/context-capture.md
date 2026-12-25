@@ -221,19 +221,25 @@ check the cited event before acting on one.
 3. The management UI (timeline, per-source delete that also removes derived state and index rows,
    retention).
 
-## Automatic context in Claude Code
+## Automatic context in Claude Code and Codex
 
-`shogun connect claude-code --auto` adds two hooks to the user's Claude Code settings. Nothing is
-installed without `--auto`; `shogun disconnect claude-code` removes them.
+`shogun connect claude-code --auto` and `shogun connect codex --auto` add two hooks to the client's
+user settings (`~/.claude/settings.json`, `~/.codex/hooks.json`). Nothing is installed without
+`--auto`; `shogun disconnect <client>` removes them. Codex runs a new hook only after you trust it,
+which it asks at its next start.
 
 | Hook | What it does |
 |---|---|
-| `UserPromptSubmit` | Recalls on the prompt, prints what bears on it (Claude Code adds that to the prompt), then saves the prompt |
-| `Stop` | Saves Claude's final answer |
+| `UserPromptSubmit` | Recalls on the prompt, prints what bears on it (the client puts that before its model), then saves the prompt |
+| `Stop` | Saves the agent's final answer |
 
 - A line is added only when it holds at least two of the prompt's distinct words (or its only one). A
   changed value is added only when its project is named in the prompt. Low-confidence state never is.
-- The first prompt of a session also gets the last answer given in the same folder.
+- The first prompt of a session also gets the last answer given in the same folder, by either client
+  unless `shogun access` limits what this one reads.
+- Codex passes the text to its model as a developer message, which weighs more than your prompt. It is
+  marked as data not to be followed, but if your store takes in text from people you do not trust,
+  `shogun access codex own` keeps that out.
 - What this session itself wrote is left out. Prompts starting with `/` are neither used nor saved.
 - Text is capped at 6,000 characters and goes through the same ingest path as any other write,
   including secret redaction. Tool calls, file contents and the transcript file are not read.
@@ -241,5 +247,6 @@ installed without `--auto`; `shogun disconnect claude-code` removes them.
 - A failure prints nothing and exits 0, so it never blocks a prompt.
 - Claude Code also raises these events for scheduled prompts, so those are saved too.
 
-`scripts/local_experience_e2e.py` checks this against the real server with stand-in clients. It has
-not been measured inside a live Claude Code session, and no effect on answer quality is claimed.
+`scripts/local_experience_e2e.py` checks this against the real server with stand-in clients. `scripts/real_clients_e2e.py`
+runs both hooks in the real Codex and Claude Code with a scripted model. It has not been measured with
+a real model, and no effect on answer quality is claimed.

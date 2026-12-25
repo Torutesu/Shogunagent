@@ -110,11 +110,12 @@ def run(client, home, model):
         (home / ".codex/config.toml").write_text(
             'model = "stand-in"\nmodel_provider = "standin"\n[model_providers.standin]\nname = "standin"\n'
             f'base_url = "{model.url}/v1"\nenv_key = "STANDIN_KEY"\nwire_api = "responses"\n')
-        ask = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only"]
+        # A person trusts the hooks once in the client; nothing here can answer that prompt.
+        ask = ["codex", "exec", "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "--sandbox", "read-only"]
     else:
         ask = ["claude", "--allowedTools", "mcp__shogunagent__*", "-p"]
     try:
-        connected = do(SHOGUN, "connect", client, *(["--auto"] if client == "claude-code" else []))
+        connected = do(SHOGUN, "connect", client, "--auto")
         yield "connect", connected.returncode == 0, connected.stderr
         store = home / ".shogunagent"
         event = {"source": "notes", "actor": "cli", "idempotency_key": "fact", "events": [{"content": FACT}]}
@@ -127,8 +128,9 @@ def run(client, home, model):
         yield "its model is told when to use the store", "Check it before work" in first, first[:300]
         yield "its model is offered memory.recall", "memory_recall" in first, ""
         yield "the recall ran and its evidence reached the model", "call_recall" in last and "event_id" in last and FACT in last, last[-600:]
-        if client == "claude-code":
-            yield "--auto put the fact in front of the model before any call", FACT in first, ""
+        yield "--auto put the fact in front of the model before any call", FACT in first, ""
+        saved = json.loads(do(SHOGUN, "recall", "Kestrel ships").stdout)["result"]["evidence"]
+        yield "--auto saved the client's answer", any("Kestrel ships June 24" in e["excerpt"] for e in saved), str(saved)[:600]
     finally:
         do(SHOGUN, "stop")
 

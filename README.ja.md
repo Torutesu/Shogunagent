@@ -39,7 +39,7 @@ cargo build --release --locked -p shogun-core -p shogun-cli \
 
 ```sh
 shogun connect claude-code --auto
-shogun connect codex
+shogun connect codex --auto
 ```
 
 `connect` は、ローカルサーバーを起動し、`~/.shogunagent` にストアを作り、クライアントに ShogunAgent を追加します。`cursor` と `claude-desktop` にも対応しています。`shogun disconnect <client>` で元に戻せます。更新するときは、インストールスクリプトをもう一度実行します。ストアは残り、動いているサーバーは、次にクライアントが使うときに新しいものへ入れ替わります。
@@ -47,7 +47,7 @@ shogun connect codex
 | | 起きること |
 |---|---|
 | `connect <client>` | エージェントが、調べる道具と、学んだことを保存する道具を得ます。使うかどうかはエージェントが決めます。 |
-| `connect claude-code --auto` | 頼む必要がありません。プロンプトのたびに、ストアにある関連情報が渡ります。新しいセッションは、そのフォルダでの最後の答えから始まります。あなたのプロンプトと Claude の最終回答は、ローカルのストアに保存されます。 |
+| `connect claude-code --auto`、`connect codex --auto` | 頼む必要がありません。プロンプトのたびに、ストアにある関連情報が渡ります。新しいセッションは、そのフォルダでの最後の答えから始まります。あなたのプロンプトとエージェントの最終回答は、ローカルのストアに保存されます。Codex では、起動時に確認が出たら 2 つのフックを信頼してください。 |
 
 ターミナルからも使えます：`shogun recall "Kestrel deadline"`。
 

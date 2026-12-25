@@ -970,7 +970,7 @@ LOCAL SERVER (your own encrypted store in ~/.shogunagent; no account, no model c
     demo                      See it work in a throwaway store, then delete it
     start | stop              Start or stop your local server
     connect <client>          Connect claude-code, codex, cursor or claude-desktop [--print];
-                              claude-code --auto also saves and recalls on every prompt
+                              --auto (claude-code, codex) saves and recalls on every prompt
     disconnect <client>       Undo connect; the store is kept
     access [<client> own|all|<client>,…]
                               Show or set whose records a client reads: only its own, everything,

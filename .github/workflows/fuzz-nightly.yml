@@ -61,6 +61,7 @@ jobs:
           set -euo pipefail
           case "$SECONDS_PER_TARGET" in (''|*[!0-9]*) echo "seconds must be a whole number" >&2; exit 2;; esac
           if [ "$SECONDS_PER_TARGET" -gt 1800 ]; then SECONDS_PER_TARGET=1800; fi
+          cp Cargo.lock fuzz/Cargo.lock # fuzz the versions that ship
           cargo +nightly fuzz run "$TARGET" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=4096 -timeout=30
       - name: upload the reproducer
         if: failure()

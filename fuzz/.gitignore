@@ -2,5 +2,5 @@ target/
 corpus/
 artifacts/
 coverage/
-# Resolved fresh by cargo-fuzz on nightly; the main workspace lock is the audited one.
+# Copied from the main workspace, whose lock is the audited one, before each build.
 Cargo.lock

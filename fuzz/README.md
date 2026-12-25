@@ -1,8 +1,8 @@
 # Fuzz targets (plan E38)
 
 libFuzzer targets for the parsers that take untrusted input. **Nightly only** (cargo-fuzz needs
-`-Zsanitizer`); the crate is excluded from the main workspace, so stable CI never builds it. It
-does type-check on stable (`cargo check --bins` in this directory).
+`-Zsanitizer`); the crate is excluded from the main workspace, and
+`scripts/check-feature-matrix.sh` type-checks it on stable.
 
 | Target | Entry point | Invariants |
 |---|---|---|
@@ -11,6 +11,7 @@ does type-check on stable (`cargo check --bins` in this directory).
 
 ```bash
 cargo install cargo-fuzz
+cp Cargo.lock fuzz/Cargo.lock   # the versions that ship
 cargo +nightly fuzz run mcp_jsonrpc -- -max_total_time=300
 cargo +nightly fuzz run export_import -- -max_total_time=300
 ```
