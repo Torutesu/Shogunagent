@@ -44,9 +44,9 @@ Check for an existing `shogunagent` MCP connection first, including one provided
 
 The repository currently describes an unreleased service: npm publication, release assets and hosted deployment are separate steps. Check the repository's release status and the operator's endpoint before relying on either. For local development, follow [the CLI source-build instructions](packages/cli/README.md).
 
-From a source build that includes it, `shogun connect <client>` creates a local store, starts its server and connects claude-code, codex, cursor or claude-desktop with read and write tools. Ask the user first: every connected client can read that whole store until the user limits it (`shogun access <client> own`), and `--auto` (Claude Code only) also saves prompts and final answers to it.
+From release v0.3.0 (`install.sh` in the repository) or a source build, `shogun connect <client>` creates a local store, starts its server and connects claude-code, codex, cursor or claude-desktop with read and write tools. Ask the user first: every connected client can read that whole store until the user limits it (`shogun access <client> own`), and `--auto` (Claude Code only) also saves prompts and final answers to it.
 
-The npm CLI below is separate. It requires trusted `shogun-api` and `shogun-mcp` binaries, an **existing encrypted store** and its matching key. Its single-store server does not create or migrate `memory.db`; a fresh data directory is insufficient. On macOS, an existing ShogunAI app connection is an alternative. Release downloads support Linux x86_64 and arm64; building from source supplies binaries, not a new store.
+The npm CLI below is separate. It requires trusted `shogun-api` and `shogun-mcp` binaries, an **existing encrypted store** and its matching key. Its single-store server does not create or migrate `memory.db`; a fresh data directory is insufficient. On macOS, an existing ShogunAI app connection is an alternative. Release downloads support Linux and, from v0.3.0, macOS (x86_64 and arm64); building from source supplies binaries, not a new store.
 
 Once the npm package and matching release assets are available, and the store prerequisites are satisfied:
 

@@ -200,10 +200,19 @@ fn main() -> ExitCode {
         .token
         .or_else(|| match &local {
             // Never a token meant for another server, and never the agent token on an operator route.
+            #[cfg(unix)]
+            Some(_) if port::needs_admin(&call.path) => {
+                shogun_cli::local::operator_token(std::env::var("SHOGUN_ADMIN_TOKEN").ok())
+            }
             Some((_, token)) => (!port::needs_admin(&call.path)).then(|| token.clone()),
             None => std::env::var(token_var).ok().filter(|t| !t.is_empty()),
         })
         .filter(|_| port::needs_token(&call.path));
+    #[cfg(unix)]
+    if local.is_some() && token.is_none() && port::needs_admin(&call.path) {
+        eprintln!("{}", shogun_cli::local::operator_hint());
+        return ExitCode::from(1);
+    }
 
     match http::request(port, call.method, &call.path, token.as_deref(), call.body.as_deref()) {
         // Status 0 = the daemon closed the socket without a parseable response (crash mid-request,

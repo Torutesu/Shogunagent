@@ -10,6 +10,7 @@
 //! context) and which answer was the last in a folder (what "continue" refers to).
 
 use std::io::Read;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -23,7 +24,14 @@ const MAX_INPUT: u64 = 4 * 1024 * 1024;
 const MAX_SAVED_CHARS: usize = 6_000;
 const MAX_EXCERPT_CHARS: usize = 400;
 const MAX_EVIDENCE: usize = 5;
+/// Of those, earlier prompts: they show what was worked on, not what came of it.
+const MAX_PROMPTS: usize = 2;
 const RECALL_TOKENS: usize = 1_200;
+/// The longest a prompt waits for the store, whatever happens to it. Past that the prompt goes on
+/// without context, and an answer already found is still printed.
+const PROMPT_WAIT: Duration = Duration::from_secs(3);
+/// Saving the answer holds nobody up; below the client's own limit.
+const ANSWER_WAIT: Duration = Duration::from_secs(8);
 /// Session files older than this are removed.
 const SESSION_DAYS: u64 = 14;
 
@@ -33,10 +41,13 @@ pub fn command_line(exe: &str, home: Option<&str>) -> String {
     format!("{home}{exe} hook claude-code")
 }
 
-fn is_ours(group: &Value) -> bool {
-    group["hooks"]
-        .as_array()
-        .is_some_and(|hooks| hooks.iter().any(|h| h["command"].as_str().is_some_and(|c| c.contains("shogun") && c.ends_with(" hook claude-code"))))
+fn is_ours(hook: &Value) -> bool {
+    hook["command"].as_str().is_some_and(|c| c.contains("shogun") && c.ends_with(" hook claude-code"))
+}
+
+/// Our own entry in one of the event's groups. The group may hold the user's hooks too.
+fn ours_in(groups: &mut [Value]) -> Option<&mut Value> {
+    groups.iter_mut().filter_map(|group| group["hooks"].as_array_mut()).flatten().find(|hook| is_ours(hook))
 }
 
 fn settings(current: Option<&str>) -> Outcome<Value> {
@@ -60,14 +71,14 @@ pub fn with_hooks(current: Option<&str>, command: &str) -> Outcome<Option<String
     let before = settings(current)?;
     let mut config = before.clone();
     for event in EVENTS {
-        let ours = json!({ "hooks": [{ "type": "command", "command": command, "timeout": 10 }] });
+        let ours = json!({ "type": "command", "command": command, "timeout": 10 });
         if !config["hooks"][event].is_array() {
             config["hooks"][event] = json!([]);
         }
         if let Some(groups) = config["hooks"][event].as_array_mut() {
-            match groups.iter_mut().find(|group| is_ours(group)) {
-                Some(group) => *group = ours,
-                None => groups.push(ours),
+            match ours_in(groups) {
+                Some(hook) => *hook = ours,
+                None => groups.push(json!({ "hooks": [ours] })),
             }
         }
     }
@@ -81,7 +92,13 @@ pub fn without_hooks(current: Option<&str>) -> Outcome<Option<String>> {
     if let Some(hooks) = config.get_mut("hooks").and_then(Value::as_object_mut) {
         for event in EVENTS {
             if let Some(groups) = hooks.get_mut(event).and_then(Value::as_array_mut) {
-                groups.retain(|group| !is_ours(group));
+                groups.retain_mut(|group| match group["hooks"].as_array_mut() {
+                    Some(hooks) if hooks.iter().any(is_ours) => {
+                        hooks.retain(|hook| !is_ours(hook));
+                        !hooks.is_empty()
+                    }
+                    _ => true,
+                });
                 if groups.is_empty() {
                     hooks.remove(event);
                 }
@@ -123,7 +140,8 @@ impl Turn {
         let session = input["session_id"].as_str().filter(|s| !s.is_empty())?.to_string();
         let folder = input["cwd"].as_str().unwrap_or_default().to_string();
         let name = folder.rsplit('/').find(|part| !part.is_empty()).unwrap_or("a folder").chars().take(80).collect();
-        Some(Self { store: Store::home().ok()?, session, folder, name })
+        let wait = if input["hook_event_name"] == "UserPromptSubmit" { PROMPT_WAIT } else { ANSWER_WAIT };
+        Some(Self { store: Store::home_within(wait).ok()?, session, folder, name })
     }
 
     fn handle(&self, input: &Value) -> Outcome<()> {
@@ -223,8 +241,9 @@ impl Turn {
     }
 }
 
+/// Stored text on one line, without a `<` that could close our block or pose as the client's markup.
 fn one_line(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ").replace("</shogunagent", "&lt;/shogunagent");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ").replace('<', "&lt;");
     match flat.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &flat[..at]),
         None => flat,
@@ -236,6 +255,15 @@ fn relevant(terms: &[String], text: &str) -> bool {
     let text = text.to_lowercase();
     let found = terms.iter().filter(|term| text.contains(term.as_str())).count();
     found >= terms.len().clamp(1, 2)
+}
+
+fn words(text: &str) -> std::collections::HashSet<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(String::from).collect()
+}
+
+/// Whether an evidence row is an earlier prompt saved by this hook: a question, not a finding.
+fn is_prompt(evidence: &Value) -> bool {
+    evidence["title"].as_str().is_some_and(|title| title.starts_with("Claude Code asked in "))
 }
 
 /// The block for the prompt; `None` when the store holds nothing that bears on it.
@@ -250,6 +278,7 @@ fn render(prompt: &str, recall: &Value, own: &[i64], last: Option<&Value>) -> Op
     let mut lines: Vec<String> = Vec::new();
 
     let asked = prompt.to_lowercase();
+    let known = words(prompt);
     for r in list("revisions") {
         let subject = r["subject"].as_str().unwrap_or_default().to_lowercase();
         let name = subject.strip_prefix("project ").unwrap_or(&subject);
@@ -277,11 +306,24 @@ fn render(prompt: &str, recall: &Value, own: &[i64], last: Option<&Value>) -> Op
             }
         }
         let evidence = list("evidence");
-        let fresh = evidence.iter().filter(|e| {
-            let id = e["event_id"].as_i64().unwrap_or_default();
-            !own.contains(&id) && relevant(&terms, &format!("{} {}", e["title"].as_str().unwrap_or(""), e["excerpt"].as_str().unwrap_or("")))
+        let mut fresh: Vec<&Value> = evidence
+            .iter()
+            .filter(|e| {
+                let id = e["event_id"].as_i64().unwrap_or_default();
+                let (title, body) = (e["title"].as_str().unwrap_or(""), e["excerpt"].as_str().unwrap_or(""));
+                !own.contains(&id) && relevant(&terms, &format!("{title} {body}")) 
+                    // An earlier wording of the same question matches best and answers nothing.
+                    && !(is_prompt(e) && words(body).is_subset(&known))
+            })
+            .collect();
+        // What was found or decided, before what was only asked for.
+        fresh.sort_by_key(|e| is_prompt(e));
+        let mut prompts = 0;
+        fresh.retain(|e| {
+            prompts += usize::from(is_prompt(e));
+            !is_prompt(e) || prompts <= MAX_PROMPTS
         });
-        for e in fresh.take(MAX_EVIDENCE) {
+        for e in fresh.into_iter().take(MAX_EVIDENCE) {
             let stale: String = e["outdated"]
                 .as_array()
                 .into_iter()

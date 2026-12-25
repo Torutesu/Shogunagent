@@ -30,7 +30,7 @@ impl CategoryScore {
     /// such case at this boundary — a rate with no denominator is not zero.
     pub fn recall(&self) -> Option<f64> {
         let d = self.masked + self.leaked;
-        (d > 0).then(|| self.masked as f64 / d as f64)
+        (d > 0).then_some(self.masked as f64 / d as f64)
     }
 }
 

@@ -55,6 +55,18 @@ fn reads_plain_values_under_a_heading() {
 #[test]
 fn skips_what_is_not_a_settled_statement() {
     for text in [
+        "Mercuryの提出期限は6月24日に変更されておらず、6月18日のままです。",
+        "Mercuryの提出期限は6月24日に変更されましたか。",
+        "Mercuryの提出期限は6月24日に変更した方がいいと思います。",
+        "Mercuryの提出期限は6月24日に変更された場合、連絡します。",
+        "Mercuryの提出期限が6月24日に変更されたか確認します。",
+        "We pushed the launch past the Mercury deadline to July 1.",
+        "We moved the demo from the Mercury deadline to July 1.",
+        "Nobody moved the Mercury deadline to June 24.",
+        "We nearly moved the Mercury deadline to June 24.",
+        "Had we moved the Mercury deadline to June 24, legal had objected.",
+        "Please confirm whether the Mercury deadline was moved to June 24.",
+        "The Mercury deadline is moved to June 24 once legal signs.",
         "Mercuryの提出期限を6月18日から6月24日に変更したい。",
         "Mercuryの提出期限は6月24日に変更されなかった。",
         "Mercuryの提出期限は6月24日に変更される可能性があります。",
@@ -137,9 +149,70 @@ fn a_change_that_names_no_old_value_moves_on_from_earlier_changes() {
     store.say(1, "mail", "a", MOVED);
     store.say(2, "mail", "b", "The Mercury deadline was extended to July 1.");
     assert_eq!(store.standing().0.as_deref(), Some("|07-01"));
-    // One that a change already moved on from does not come back.
+    // A first word of a change back to a value already moved on from: neither side is dropped.
     store.say(3, "mail", "c", "The Mercury deadline was changed to June 18.");
+    let (current, conflicting, _) = store.standing();
+    assert_eq!((current, conflicting), (None, vec!["|06-18".to_string(), "|07-01".into()]));
+}
+
+#[test]
+fn a_bare_change_seen_again_does_not_beat_a_newer_one() {
+    let store = Store::new();
+    store.say(1, "mail", "a", "The Mercury deadline was changed to June 24.");
+    store.say(2, "mail", "b", "The Mercury deadline was changed to July 1.");
     assert_eq!(store.standing().0.as_deref(), Some("|07-01"));
+    store.say(3, "mail", "a again", "Fwd: The Mercury deadline was changed to June 24.");
+    let (current, conflicting, _) = store.standing();
+    assert_eq!((current, conflicting.len()), (None, 2));
+
+    // The first mail again does not outdate what was said after it.
+    let store = Store::new();
+    store.say(1, "mail", "a", MOVED);
+    store.say(2, "files", "x", "The Mercury deadline is July 2.");
+    store.say(3, "mail", "a again", &format!("転送: {MOVED}"));
+    let (current, conflicting, _) = store.standing();
+    assert_eq!((current, conflicting.len()), (None, 2));
+}
+
+#[test]
+fn reads_the_everyday_wordings_of_a_change() {
+    let moved = change("mercury", "|06-24", Some("|06-18"));
+    for text in [
+        "Mercuryの提出期限は6月18日(木)から6月24日(水)に変更されました。",
+        "【重要】Mercuryの提出期限は6月18日（木曜日）から6月24日（水）に変更されましたので、ご確認ください。",
+        "【Mercury】提出期限が6月18日から6月24日に延期されました。",
+        "The Mercury deadline moved from June 18 (Thu) to June 24 (Wed).",
+        "The Mercury deadline was changed from Thursday, June 18 to Wednesday, June 24 as requested.",
+        "We moved the Mercury deadline from June 18 to June 24.",
+        "Legal has moved our Mercury deadline from June 18 to June 24.",
+        "# Project Mercury\nWe moved the deadline from June 18 to June 24.",
+        "# Project Mercury\n【リマインド】提出期限は6月18日から6月24日に変更されました。",
+        "Project Mercury [EXT] deadline moved from June 18 to June 24.",
+        "Mercuryの提出期限は6月18日から6月24日に変更されましたので、遅れる場合は連絡します。",
+        "FYI Mercury deadline moved from June 18 to June 24.",
+        "Mercury deadline: June 24 (was June 18)",
+    ] {
+        let mut found = read(text);
+        // "our Mercury" and "Mercury" are one project.
+        found.iter_mut().for_each(|f| f.0 = f.0.take().map(|s| subject_key(&s)));
+        assert_eq!(found, moved, "{text}");
+    }
+    for unnamed in ["We moved the deadline to June 24.", "Legal extended our deadline to June 24.", "The deadline moved to June 24.", "[x] Deadline: June 24"] {
+        assert_eq!(read(unnamed)[0].0, None, "{unnamed}");
+    }
+    assert_eq!(read("The Mercury deadline is June 24, once again.").len(), 1);
+    assert_eq!(read("The new Mercury deadline is June 24.")[0].0.as_deref(), Some("mercury"));
+    assert_eq!(read("The New York deadline is June 24.")[0].0.as_deref(), Some("new york"));
+    assert_eq!(read("The Mercury deadline was extended until July 1."), change("mercury", "|07-01", None));
+}
+
+#[test]
+fn a_heading_of_another_topic_ends_the_projects_section() {
+    assert_eq!(read("# Project Mercury\nDeadline: June 18\n\n# Apollo rollout\nDeadline: July 1")[1].0, None);
+    for inside in ["## Timeline for legal", "# Overview", "# Next steps", "#general", "```\n# install deps\n```"] {
+        let text = format!("# Project Mercury\n{inside}\nDeadline: July 1");
+        assert_eq!(read(&text)[0].0.as_deref(), Some("mercury"), "{inside}");
+    }
 }
 
 #[test]

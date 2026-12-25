@@ -36,14 +36,28 @@ pub fn request_with(
     body: Option<&str>,
     headers: &[(&str, &str)],
 ) -> std::io::Result<HttpResponse> {
+    request_within(port, method, path, token, body, headers, read_timeout_for(path))
+}
+
+/// [`request_with`], waiting at most `limit` for the server to take the request and to answer.
+#[allow(clippy::too_many_arguments)]
+pub fn request_within(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    headers: &[(&str, &str)],
+    limit: Duration,
+) -> std::io::Result<HttpResponse> {
     // A value with a line break would add a header of its own.
     if headers.iter().any(|(_, value)| value.contains(['\r', '\n'])) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
-    stream.set_read_timeout(Some(read_timeout_for(path)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(limit))?;
+    stream.set_write_timeout(Some(limit.min(Duration::from_secs(10))))?;
 
     let body = body.unwrap_or("");
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();

@@ -4,6 +4,10 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-25
+
+See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guidance and what was not verified.
+
 ### Added
 
 - `shogun demo`, `start`, `stop`, `connect`, `disconnect` and `mcp`: a local encrypted store and its
@@ -22,6 +26,13 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
 
 - `memory.recall` returned nothing when a question held a word such as "deadline" or "project" and no
   reviewed state matched it; source events are now returned.
+- A read limit did not cover quotes that `memory.recall` and `memory.get_context_pack` add from
+  extracted knowledge.
+- `memory.ingest` dropped an edit that changed only a date, an amount or a "not" in a long text.
+- An idempotency key used by two agents made the second write a replay of the first. Keys are now per
+  agent; receipts already stored still answer the agent that made them.
+- `memory.recall` spends its budget on the asked project first and always leaves room for evidence;
+  repeated copies of one text come after other matches.
 
 ## 0.2.0 — 2026-10-29
 

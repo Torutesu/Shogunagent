@@ -255,7 +255,7 @@ pub fn run(config: &BenchConfig) -> Result<BenchReport, RunError> {
             final_logical_bytes: final_size.logical_bytes,
             final_file_bytes: final_size.file_bytes,
             bytes_per_row: (writes.rows_after > 0)
-                .then(|| final_size.logical_bytes as f64 / writes.rows_after as f64),
+                .then_some(final_size.logical_bytes as f64 / writes.rows_after as f64),
         },
         slo,
         wall_seconds: clock.elapsed_ns() as f64 / 1e9,

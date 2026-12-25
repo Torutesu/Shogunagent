@@ -65,7 +65,20 @@ main() {
   echo "Installed shogun $tag in $dir"
   case ":$PATH:" in
     *":$dir:"*) echo "Try it: shogun demo" ;;
-    *) echo "Try it: $dir/shogun demo    (add $dir to your PATH to type just 'shogun')" ;;
+    *)
+      echo "Try it: $dir/shogun demo"
+      case "${SHELL:-}" in
+        */zsh) rc="~/.zshrc" ;;
+        */bash) if [ "$system" = apple-darwin ]; then rc="~/.bash_profile"; else rc="~/.bashrc"; fi ;;
+        *) rc="" ;;
+      esac
+      if [ -n "$rc" ]; then
+        echo "To type just 'shogun', run this and open a new terminal:"
+        echo "  echo 'export PATH=\"$dir:\$PATH\"' >> $rc"
+      else
+        echo "To type just 'shogun', add $dir to your PATH."
+      fi
+      ;;
   esac
 }
 

@@ -106,6 +106,7 @@ fn final_context_order_keeps_stronger_exact_fact_above_multi_representation_meet
     };
 
     let ranked = rank_context_hits(
+        "zephyr launch owner",
         &["zephyr".to_owned(), "launch".to_owned(), "owner".to_owned()],
         vec![weak_cluster, exact],
         2,

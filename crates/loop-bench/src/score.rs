@@ -124,7 +124,7 @@ pub fn token_f1(a: &str, b: &str) -> f64 {
 }
 
 fn ratio(num: usize, den: usize) -> Option<f64> {
-    (den > 0).then(|| num as f64 / den as f64)
+    (den > 0).then_some(num as f64 / den as f64)
 }
 
 fn f1(p: Option<f64>, r: Option<f64>) -> Option<f64> {

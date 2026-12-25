@@ -67,7 +67,7 @@ impl Histogram {
     }
 
     pub fn mean(&self) -> Option<f64> {
-        (self.total > 0).then(|| self.sum / self.total as f64)
+        (self.total > 0).then_some(self.sum / self.total as f64)
     }
 
     /// Fraction of samples `<= threshold` (e.g. the "95% of samples within 5%" CPU rule).

@@ -2628,7 +2628,7 @@ version = "0.1.0"
 
 [[package]]
 name = "shogun-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",
@@ -2641,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "shogun-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "shogun-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

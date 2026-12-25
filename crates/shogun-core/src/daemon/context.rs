@@ -117,7 +117,13 @@ pub(super) struct ContextSummary {
     grounding: Option<Evidence>,
 }
 
+/// `text` with case, punctuation and spacing left out, to tell a repeat.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
 pub(super) fn rank_context_hits(
+    query: &str,
     query_terms: &[String],
     mut hits: Vec<shogun_memory::search::FederatedHit>,
     limit: usize,
@@ -138,6 +144,16 @@ pub(super) fn rank_context_hits(
             })
             .then_with(|| left.source_id.cmp(&right.source_id))
     });
+    // Repeats of one text under one title, and earlier copies of the question itself (agents save
+    // their prompts), go after everything that could answer it.
+    let mut seen = std::collections::HashSet::new();
+    let asked = plain(query);
+    let (repeats, mut hits): (Vec<_>, Vec<_>) = hits.into_iter().partition(|hit| {
+        let text = hit.excerpt.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        hit.source_kind == shogun_memory::search::FederatedSourceKind::Event
+            && (plain(&hit.excerpt) == asked || !seen.insert((hit.title.clone(), text)))
+    });
+    hits.extend(repeats);
     hits.truncate(limit);
     hits
 }
@@ -1039,6 +1055,40 @@ impl Db {
         max_hits: usize,
         excerpt_chars: usize,
     ) -> ContextRetrieval {
+        self.only_readable(self.gather_retrieval(query, window, max_hits, excerpt_chars))
+    }
+
+    /// The last check on what leaves: every lane cuts to what the call may read, and this one does
+    /// not depend on any of them having done so. Under a read limit only events with a readable
+    /// writer pass; when that cannot be checked, nothing does.
+    fn only_readable(&self, mut found: ContextRetrieval) -> ContextRetrieval {
+        let scope = shogun_memory::actor::current_read();
+        if scope.unrestricted() {
+            return found;
+        }
+        let limited = shogun_memory::actor::is_limited();
+        if limited {
+            found.summaries.clear();
+            found.screen_frames.clear();
+        }
+        let ids: Vec<i64> = found.evidence.iter().map(|e| e.event_id).collect();
+        if ids.is_empty() {
+            return found;
+        }
+        match self.with_conn("memory.context_scope", |c| shogun_memory::event_log::out_of_scope_ids(c, &ids, scope)) {
+            Ok(out) => found.evidence.retain(|e| !out.contains(&e.event_id) && (e.event_id > 0 || !limited)),
+            Err(_) => found.evidence.clear(),
+        }
+        found
+    }
+
+    fn gather_retrieval(
+        &self,
+        query: &str,
+        window: Option<(i64, i64)>,
+        max_hits: usize,
+        excerpt_chars: usize,
+    ) -> ContextRetrieval {
         if query.trim().is_empty() || max_hits == 0 {
             return ContextRetrieval::default();
         }
@@ -1104,7 +1154,7 @@ impl Db {
                 };
             }
         };
-        let mut hits = rank_context_hits(&query_plan.topical_terms, result.hits, max_hits);
+        let mut hits = rank_context_hits(query, &query_plan.topical_terms, result.hits, max_hits);
         // The zero-hit retry widens to 100 candidates per source — the most expensive search
         // this path can run, on exactly the vague questions where the first pass was already
         // slow. It only runs while the turn is still inside the retrieval budget; past it the
@@ -1123,7 +1173,7 @@ impl Db {
                 &options,
                 max_hits.saturating_mul(8).max(max_hits).min(100),
             ) {
-                hits = rank_context_hits(&query_plan.topical_terms, retry.hits, max_hits);
+                hits = rank_context_hits(query, &query_plan.topical_terms, retry.hits, max_hits);
             }
         }
         // A word like "deadline", "project" or "week" puts that kind of derived row first; it does
@@ -1142,7 +1192,7 @@ impl Db {
                 &options,
                 candidate_limit,
             ) {
-                for hit in rank_context_hits(&query_plan.topical_terms, wider.hits, max_hits) {
+                for hit in rank_context_hits(query, &query_plan.topical_terms, wider.hits, max_hits) {
                     let known = hits.iter().any(|h| h.source_kind == hit.source_kind && h.source_id == hit.source_id);
                     if !known && hits.len() < max_hits {
                         hits.push(hit);

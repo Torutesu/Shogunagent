@@ -99,7 +99,7 @@ builds and the proposed image-only recovery procedure are documented in
 
 ## Rust binary and container releases
 
-The next binary/container release is **v0.2.0**. The shipping Rust packages `shogun-core`,
+The current binary/container release is **v0.3.0** (v0.2.0 was prepared but never tagged). The shipping Rust packages `shogun-core`,
 `shogun-mcp` and `shogun-cli` carry this version; internal Rust libraries, benchmark packages,
 Node CLI and SDKs retain their independent versions. Updating these manifests and Cargo.lock
 does not publish a registry package. MCP initialization reports the Rust MCP package version.
@@ -107,6 +107,7 @@ does not publish a registry package. MCP initialization reports the Rust MCP pac
 Prepare version changes, root CHANGELOG.md and `docs/releases/vX.Y.Z.md` on a focused branch.
 The tag-driven workflow includes that notes file in the GitHub release. Merge only after
 required review/checks, then tag the verified green main commit; never retarget a published tag.
-`release.yml` builds Linux x86_64 and ARM64 archives/checksums and native container images;
+Run `release.yml` by hand on the branch first: it builds and runs everything and publishes nothing.
+`release.yml` builds Linux and macOS archives/checksums (x86_64 and arm64) and native container images;
 its image-index job publishes the version tag and latest. Verify binary assets and container
 manifest outcomes separately. npm/PyPI publication and hosted deployments are separate actions.

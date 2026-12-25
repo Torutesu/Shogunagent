@@ -59,7 +59,7 @@ pub struct Counts {
 }
 
 fn ratio(num: usize, den: usize) -> Option<f64> {
-    (den > 0).then(|| num as f64 / den as f64)
+    (den > 0).then_some(num as f64 / den as f64)
 }
 
 impl Counts {
@@ -108,7 +108,7 @@ pub struct Bucket {
 
 impl Bucket {
     pub fn mean_confidence(&self) -> Option<f64> {
-        (self.n > 0).then(|| self.sum_confidence / self.n as f64)
+        (self.n > 0).then_some(self.sum_confidence / self.n as f64)
     }
     pub fn accuracy(&self) -> Option<f64> {
         ratio(self.correct, self.n)

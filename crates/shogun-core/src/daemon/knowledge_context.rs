@@ -107,7 +107,10 @@ impl Db {
             return Vec::new();
         };
         self.with_conn("knowledge.context", |conn| {
-            let mut stmt = conn.prepare(sql)?;
+            // Only quotes of events this call may read: its namespaces, and under a read limit the
+            // writers the user named.
+            let readable = shogun_memory::actor::current_read().event_predicate("e.");
+            let mut stmt = conn.prepare(&sql.replacen("WHERE (?2 IS NULL", &format!("WHERE {readable} AND (?2 IS NULL"), 1))?;
             let rows = stmt.query_map(rusqlite::params![terms, from_ms, to_ms, fts_query], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?))
@@ -172,6 +175,20 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_limit_and_the_namespace_hold_for_extracted_knowledge() -> Result<(), Box<dyn std::error::Error>> {
+        use shogun_memory::actor::{with_read_limit, Actor, ReadLimit};
+        let db = Db::open_in_memory(std::sync::Arc::new(|| 1_000_000))?;
+        let id = record(&db, "Acme", "works on the xylophone contract", 900_000)?;
+        let ask = || db.assemble_context("Acme contract", 8, 400).evidence;
+        assert!(ask().iter().any(|e| e.event_id == id && e.title.as_deref().is_some_and(|t| t.contains("Acme"))));
+        let limit = ReadLimit { writers: vec![Actor::agent("cursor")?] };
+        assert!(with_read_limit(Some(limit), ask).is_empty(), "another writer's quote");
+        db.with_conn("scratch", |c| c.execute("UPDATE event_log SET namespace = 'agent_scratch:codex' WHERE id = ?1", [id])).map_err(|_| "update")?;
+        assert!(ask().iter().all(|e| e.event_id != id), "a private scratch quote");
+        Ok(())
+    }
 
     fn legacy_knowledge_context_evidence(
         db: &Db,

@@ -240,11 +240,13 @@ pub(crate) fn search_events(
     let (rows, read_all) = hydrate(conn, &candidates)?;
     complete &= read_all;
     let mut texts = Vec::with_capacity(rows.len());
-    for (id, ts, title, content) in rows {
+    let mut bodies = HashMap::with_capacity(rows.len());
+    for (id, ts, title, content, place) in rows {
         if range.is_some_and(|range| !(range.from_ms..range.to_ms).contains(&ts)) {
             continue;
         }
         texts.push((id, MatchText::new(title.as_deref().unwrap_or(""), &content)));
+        bodies.insert(id, (place, content));
     }
     let avg_len = if texts.is_empty() {
         1.0
@@ -264,6 +266,14 @@ pub(crate) fn search_events(
     // Equal relevance goes to the newer row: a restated value or a repeated window is most useful
     // in its latest form.
     scored.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| right.0.cmp(&left.0)));
+    // The same text saved again (a question asked in ten sessions, a window captured twice) takes
+    // one place, its best-ranked row; the repeats follow every other match, or they would push
+    // them out of `limit`. Only within one source and namespace, so a row the caller may not read
+    // never stands for one it may.
+    let mut seen = HashSet::new();
+    let (mut scored, repeats): (Vec<_>, Vec<_>) =
+        scored.into_iter().partition(|(id, _)| bodies.remove(id).is_none_or(|body| seen.insert(body)));
+    scored.extend(repeats);
     scored.truncate(limit);
     Ok(EventLexical {
         hits: scored
@@ -360,7 +370,8 @@ fn candidate_ids(postings: &[Postings], sets: &[HashSet<i64>], idf: &[f64]) -> V
     and_ids
 }
 
-type EventRow = (i64, i64, Option<String>, String);
+/// `(id, ts, title, content, source with namespace and title)`.
+type EventRow = (i64, i64, Option<String>, String, String);
 
 /// Rows for `ids`, read chunk by chunk in `ids` order until [`HYDRATE_BYTES_BUDGET`] is spent.
 /// The flag is false when candidates were left unread.
@@ -373,10 +384,10 @@ fn hydrate(conn: &Connection, ids: &[i64]) -> Result<(Vec<EventRow>, bool), rusq
         }
         let placeholders = vec!["?"; chunk.len()].join(",");
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, ts, window_title, content FROM event_log WHERE id IN ({placeholders})"
+            "SELECT id, ts, window_title, content, source || ' ' || namespace || ' ' || COALESCE(window_title, '') FROM event_log WHERE id IN ({placeholders})"
         ))?;
         let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
         })?;
         for row in rows {
             let row: EventRow = row?;
@@ -620,6 +631,15 @@ mod tests {
         let found = ids(&conn, "q3 revenue churn");
         assert_eq!(found.first(), Some(&full));
         assert!(found.contains(&partial));
+    }
+
+    #[test]
+    fn a_text_saved_many_times_takes_one_place() {
+        let conn = crate::open_in_memory().unwrap();
+        let answer = add(&conn, 1, "the osprey budget review was approved by finance", "answer");
+        let asked: Vec<i64> = (0..60).map(|n| add(&conn, 10 + n, "osprey budget review", &format!("asked-{n}"))).collect();
+        let found = ids(&conn, "osprey budget review");
+        assert_eq!(found[..3], [asked[59], answer, asked[58]], "the newest copy, the answer, then the other copies");
     }
 
     #[test]
