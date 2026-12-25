@@ -120,6 +120,10 @@ fn fetch(root: &std::path::Path, spec: &'static ModelSpec) -> ExitCode {
                 report.downloaded.len(),
                 report.kept.len()
             );
+            if let Err(why) = shogun_core::embed_models::runtime() {
+                println!("One thing is missing before search can use it: {why}");
+            }
+            println!("Then restart a running server: `shogun stop`, `shogun start`. It reads what is stored in the background.");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -170,14 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn unpinned_models_are_labelled_and_the_multilingual_model_is_one() {
+    fn unpinned_models_are_labelled() {
         assert_eq!(state_label(false, false, false), "unpinned");
         assert_eq!(state_label(false, false, true), "hand-placed");
         assert_eq!(state_label(false, true, true), "installed");
         assert_eq!(state_label(false, true, false), "not installed");
         assert_eq!(state_label(true, false, false), "manual");
-        let e5 = spec(Some("multilingual-e5-small")).unwrap();
-        assert!(!e5.is_pinned());
+        assert!(spec(Some("multilingual-e5-small")).unwrap().is_pinned());
         assert!(spec(None).unwrap().is_pinned());
     }
 

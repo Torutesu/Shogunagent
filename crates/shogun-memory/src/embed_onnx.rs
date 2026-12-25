@@ -54,7 +54,17 @@ const RUNTIME_DIRS: &[&str] = &[
     "/usr/local/lib",    // Homebrew on Intel, and manual installs
     "/opt/local/lib",    // MacPorts
     "/usr/lib",
+    "/usr/lib64",
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    "/usr/lib/x86_64-linux-gnu", // Debian and Ubuntu packages
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    "/usr/lib/aarch64-linux-gnu",
 ];
+
+#[cfg(target_os = "macos")]
+const GET_RUNTIME: &str = "`brew install onnxruntime`";
+#[cfg(not(target_os = "macos"))]
+const GET_RUNTIME: &str = "unpack a release from https://github.com/microsoft/onnxruntime/releases and copy lib/libonnxruntime.so* to /usr/local/lib";
 
 /// Decide which runtime library to load. Pure: `exists` is injected so the decision is testable
 /// without a filesystem or an installed runtime.
@@ -81,10 +91,15 @@ fn resolve_runtime(
         .ok_or_else(|| {
             format!(
                 "{RUNTIME_LIB} not found (looked in {}) — install the ONNX Runtime \
-                 (`brew install onnxruntime`) or set ORT_DYLIB_PATH",
+                 ({GET_RUNTIME}) or set ORT_DYLIB_PATH",
                 RUNTIME_DIRS.join(", ")
             )
         })
+}
+
+/// Whether [`OnnxEmbedder`] would find the runtime library; `Err` says how to get it.
+pub fn runtime_available() -> Result<(), String> {
+    resolve_runtime(std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from), |p| p.exists()).map(drop)
 }
 
 /// Point `ort` at the runtime library, or fail cleanly before it can panic.

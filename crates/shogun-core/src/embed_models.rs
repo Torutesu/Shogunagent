@@ -20,11 +20,12 @@
 
 use std::path::{Path, PathBuf};
 
-use shogun_memory::embed::{model_spec, ModelSpec, DEFAULT_MODEL};
+use shogun_memory::embed::{model_spec, ModelSpec, DEFAULT_MODEL, MODELS};
 
 /// Overrides the models directory.
 pub const MODELS_DIR_VAR: &str = "SHOGUN_MODELS_DIR";
-/// Picks the model by name (`nomic-embed-text-v1.5`, `multilingual-e5-small`); unset = the default.
+/// Picks the model by name (`nomic-embed-text-v1.5`, `multilingual-e5-small`); unset = the default,
+/// or the one that is installed when the default is not.
 pub const MODEL_VAR: &str = "SHOGUN_EMBED_MODEL";
 
 /// Where models live: `SHOGUN_MODELS_DIR`, else the user data dir, else `./models`.
@@ -37,14 +38,23 @@ pub fn models_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("models"))
 }
 
-/// The configured model: `SHOGUN_EMBED_MODEL` when it names a known model, else the default.
-/// An unknown name is an error, not a silent fallback to another space.
-pub fn configured_spec() -> Result<&'static ModelSpec, String> {
+/// The configured model: `SHOGUN_EMBED_MODEL` when it names a known model, else the default, else
+/// the pinned model somebody fetched under `root` instead of it: an agent starts the server without
+/// the variable, and must not undo the choice. An unknown name is an error, not a silent fallback
+/// to another space.
+pub fn configured_spec(root: &Path) -> Result<&'static ModelSpec, String> {
     match std::env::var(MODEL_VAR) {
         Ok(name) if !name.trim().is_empty() => model_spec(name.trim())
             .ok_or_else(|| format!("{MODEL_VAR} names no known model; `shogun models list` shows them")),
-        _ => Ok(DEFAULT_MODEL),
+        _ => Ok(chosen(root)),
     }
+}
+
+fn chosen(root: &Path) -> &'static ModelSpec {
+    if installed(root, DEFAULT_MODEL) {
+        return DEFAULT_MODEL;
+    }
+    MODELS.iter().copied().find(|spec| spec.is_pinned() && installed(root, spec)).unwrap_or(DEFAULT_MODEL)
 }
 
 /// `<root>/<model name>`.
@@ -195,16 +205,23 @@ pub fn load(
         .map_err(|error| format!("{} failed to load: {error}", spec.name))
 }
 
+/// Whether the ONNX Runtime a model needs is on this machine; `Err` says how to get it.
+#[cfg(feature = "embed-local")]
+pub fn runtime() -> Result<(), String> {
+    shogun_memory::embed_onnx::runtime_available()
+}
+
 /// The embedder a server process should attach, if any, with a one-line reason for stderr either
 /// way. Without `embed-local` the answer is always `None` (lexical search).
 pub fn load_configured() -> (Option<std::sync::Arc<dyn shogun_memory::embed::Embedder>>, String) {
     #[cfg(feature = "embed-local")]
     {
-        let spec = match configured_spec() {
+        let root = models_dir();
+        let spec = match configured_spec(&root) {
             Ok(spec) => spec,
             Err(why) => return (None, format!("local embeddings off: {why}")),
         };
-        match load(&models_dir(), spec) {
+        match load(&root, spec) {
             Ok(embedder) => (Some(embedder), format!("local embeddings on: {}", spec.space_id)),
             Err(why) => (None, format!("local embeddings off: {why}; search is lexical")),
         }
@@ -244,24 +261,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// E43: the multilingual model is known, installable by hand and loadable, but its pins are
-    /// placeholders, so verify (and fetch, below) refuse it and say how to pin it.
+    const NOT_PINNED: ModelSpec = ModelSpec { revision: shogun_memory::embed::UNPINNED, ..shogun_memory::embed::MULTILINGUAL_E5_SMALL };
+
+    /// A model whose pins are placeholders loads when placed by hand, but verify (and fetch,
+    /// below) refuse it and say how to pin it.
     #[test]
     fn an_unpinned_model_is_refused_with_the_pinning_step() {
-        use shogun_memory::embed::MULTILINGUAL_E5_SMALL;
-        let why = unpinned_reason(&MULTILINGUAL_E5_SMALL).expect("unpinned");
+        let why = unpinned_reason(&NOT_PINNED).expect("unpinned");
         assert!(why.contains("not pinned") && why.contains("embedding-model-setup.md"), "{why}");
         assert_eq!(unpinned_reason(&NOMIC_EMBED_TEXT_V15), None);
 
         let root = std::env::temp_dir().join(format!("shogun_embed_unpinned_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let dir = model_dir(&root, &MULTILINGUAL_E5_SMALL);
+        let dir = model_dir(&root, &NOT_PINNED);
         std::fs::create_dir_all(&dir).unwrap();
-        for file in MULTILINGUAL_E5_SMALL.files {
+        for file in NOT_PINNED.files {
             std::fs::write(dir.join(file.local), b"placed by hand").unwrap();
         }
-        assert!(installed(&root, &MULTILINGUAL_E5_SMALL), "files placed by hand count as installed");
-        assert!(verify(&root, &MULTILINGUAL_E5_SMALL).unwrap_err().contains("not pinned"));
+        assert!(installed(&root, &NOT_PINNED), "files placed by hand count as installed");
+        assert!(verify(&root, &NOT_PINNED).unwrap_err().contains("not pinned"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -270,14 +288,32 @@ mod tests {
     #[cfg(feature = "net")]
     #[test]
     fn fetching_an_unpinned_model_requests_nothing() {
-        use shogun_memory::embed::MULTILINGUAL_E5_SMALL;
         let trace = crate::llm::traceability::RecordingSink::new();
         let root = std::env::temp_dir().join(format!("shogun_embed_fetch_unpinned_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let error = fetch(&root, &MULTILINGUAL_E5_SMALL, &trace).unwrap_err();
+        let error = fetch(&root, &NOT_PINNED, &trace).unwrap_err();
         assert!(error.contains("not pinned"), "{error}");
         assert!(trace.records().is_empty(), "no request was recorded, so none was sent");
-        assert!(!model_dir(&root, &MULTILINGUAL_E5_SMALL).exists(), "nothing was created");
+        assert!(!model_dir(&root, &NOT_PINNED).exists(), "nothing was created");
+    }
+
+    #[test]
+    fn a_fetched_model_is_used_when_the_default_is_not_there() {
+        use shogun_memory::embed::MULTILINGUAL_E5_SMALL;
+        let root = std::env::temp_dir().join(format!("shogun_embed_chosen_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let place = |spec: &ModelSpec| {
+            std::fs::create_dir_all(model_dir(&root, spec)).unwrap();
+            for file in spec.files {
+                std::fs::write(model_dir(&root, spec).join(file.local), b"x").unwrap();
+            }
+        };
+        assert_eq!(chosen(&root).name, DEFAULT_MODEL.name);
+        place(&MULTILINGUAL_E5_SMALL);
+        assert_eq!(chosen(&root).name, MULTILINGUAL_E5_SMALL.name);
+        place(DEFAULT_MODEL);
+        assert_eq!(chosen(&root).name, DEFAULT_MODEL.name);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

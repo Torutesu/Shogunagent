@@ -2231,6 +2231,35 @@ fn a_loaded_model_finds_an_answer_that_shares_no_words_with_the_question() {
     );
 }
 
+/// The model runs without the store's lock, and what was deleted meanwhile gets no vector.
+#[test]
+fn a_search_is_answered_and_a_deletion_is_kept_while_the_model_runs() {
+    use shogun_memory::embed::Embedder;
+    struct Busy(Db);
+    impl Embedder for Busy {
+        fn dim(&self) -> usize {
+            shogun_memory::embed::E5_SMALL_DIM
+        }
+        fn embed_query(&self, text: &str) -> Result<Vec<f32>, shogun_memory::embed::EmbedError> {
+            shogun_memory::embed::MockEmbedder::new(shogun_memory::embed::E5_SMALL_DIM).embed_query(text)
+        }
+        fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, shogun_memory::embed::EmbedError> {
+            // Both would wait forever on a lock held by the job.
+            assert_eq!(self.0.try_search("renewal", 5).unwrap().len(), 1);
+            self.0.with_conn("test.delete", |conn| conn.execute("DELETE FROM event_log WHERE content LIKE 'Standup%'", [])).unwrap();
+            shogun_memory::embed::MockEmbedder::new(shogun_memory::embed::E5_SMALL_DIM).embed_passages(texts)
+        }
+    }
+    let plain = Db::open_in_memory(clock(1000)).unwrap();
+    plain.capture(&ev("The renewal fee lands at 12k", "h1", 1)).unwrap();
+    plain.capture(&ev("Standup notes: nothing blocking", "h2", 2)).unwrap();
+    let db = plain.clone().with_embedder(std::sync::Arc::new(Busy(plain.clone())));
+    assert_eq!(db.embed_pending(100), 1);
+    let vectors = plain.with_conn("test.count", shogun_memory::vector::count).unwrap();
+    assert_eq!(vectors, 1, "the deleted event left no vector");
+    assert_eq!(db.embed_pending(100), 0);
+}
+
 #[test]
 fn search_still_works_with_no_model_loaded() {
     let db = Db::open_in_memory(clock(1000)).unwrap();

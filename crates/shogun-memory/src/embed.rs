@@ -84,8 +84,7 @@ impl ModelSpec {
     /// Whether this build pins the model's bytes: a 40-hex commit and a 64-hex SHA-256 for every
     /// file. `shogun models fetch` downloads only a pinned model and `shogun models verify` checks
     /// only against real pins; a spec whose pins are [`UNPINNED`] placeholders is refused by both
-    /// (E43: the multilingual model's pins could not be read offline, so the operator records
-    /// them once, `docs/embedding-model-setup.md`).
+    /// (`docs/embedding-model-setup.md`).
     pub fn is_pinned(&self) -> bool {
         let hex = |value: &str, len: usize| value.len() == len && value.chars().all(|c| c.is_ascii_hexdigit());
         hex(self.revision, 40) && !self.files.is_empty() && self.files.iter().all(|file| hex(file.sha256, 64))
@@ -222,28 +221,24 @@ pub const MULTILINGUAL_E5_MAX_L2_DISTANCE: f32 = 0.63;
 /// Matryoshka space, so a 384 prefix is not a valid embedding and a 768 table would need a
 /// migration. Over nomic v1.5 for this role because nomic is English-first.
 ///
-/// **Not pinned in this build.** The commit and the files' SHA-256s could not be read offline, so
-/// they are [`UNPINNED`] and `shogun models fetch --model multilingual-e5-small` refuses until the
-/// operator records them (`docs/embedding-model-setup.md`); files placed by hand still load.
+/// Pinned 2026-12-25: `sha256sum` of the two files at `revision`, equal to the hashes the
+/// repository publishes for them.
 pub const MULTILINGUAL_E5_SMALL: ModelSpec = ModelSpec {
     name: "multilingual-e5-small",
     space_id: "multilingual-e5-small@384",
     repo: "intfloat/multilingual-e5-small",
-    // Pin: the 40-hex commit of intfloat/multilingual-e5-small the SHA-256s below were taken at.
-    revision: UNPINNED,
+    revision: "614241f622f53c4eeff9890bdc4f31cfecc418b3",
     license: "MIT",
     files: &[
         ModelFile {
             remote: "onnx/model.onnx",
             local: "model.onnx",
-            // Pin: `sha256sum` of onnx/model.onnx at `revision`.
-            sha256: UNPINNED,
+            sha256: "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665",
         },
         ModelFile {
             remote: "tokenizer.json",
             local: "tokenizer.json",
-            // Pin: `sha256sum` of tokenizer.json at `revision`.
-            sha256: UNPINNED,
+            sha256: "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
         },
     ],
     native_dim: E5_SMALL_DIM,
@@ -534,7 +529,7 @@ mod tests {
     /// 384 native (no truncation), and a cutoff of its own. Its pins are placeholders until the
     /// operator records them, and an unpinned spec is never treated as pinned.
     #[test]
-    fn the_multilingual_model_is_a_complete_spec_that_waits_for_its_pins() {
+    fn the_multilingual_model_is_a_complete_pinned_spec() {
         let spec = &MULTILINGUAL_E5_SMALL;
         assert_eq!(model_spec("multilingual-e5-small"), Some(spec));
         assert!(MODELS.iter().any(|m| std::ptr::eq(*m, spec)));
@@ -545,8 +540,8 @@ mod tests {
         assert_eq!(spec.pooling, Pooling::Mean);
         assert_eq!(spec.onnx_file(), Some("model.onnx"));
         assert!(spec.files.iter().any(|f| f.local == "tokenizer.json"));
-        assert!(!spec.is_pinned(), "placeholders are not pins");
-        assert!(spec.files.iter().all(|f| f.sha256 == UNPINNED) && spec.revision == UNPINNED);
+        assert!(spec.is_pinned());
+        assert!(!ModelSpec { revision: UNPINNED, ..MULTILINGUAL_E5_SMALL }.is_pinned(), "a placeholder is not a pin");
         assert!(DEFAULT_MODEL.is_pinned(), "the default model is pinned");
         assert!(!ModelSpec { revision: "main", ..NOMIC_EMBED_TEXT_V15 }.is_pinned(), "a branch is not a pin");
         assert!(!ModelSpec { files: &[], ..NOMIC_EMBED_TEXT_V15 }.is_pinned(), "nothing to pin");

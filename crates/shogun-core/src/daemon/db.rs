@@ -545,6 +545,9 @@ impl Clone for Db {
     }
 }
 
+/// Rows one model run embeds. A search waits for the run in progress, so it is kept short.
+const EMBED_AT_ONCE: usize = 8;
+
 impl Db {
     /// Wrap an already-open, migrated connection.
     pub fn new(conn: Connection, clock: Clock) -> Self {
@@ -1248,23 +1251,44 @@ impl Db {
         embedder.embed_query(text).ok()
     }
 
-    /// Embed canonical events and clean distilled memory that lack vectors. Both stay off the
-    /// write path, so a slow model never delays capture or state persistence.
+    /// Embed up to `limit` canonical events, then up to `limit` clean distilled documents, that
+    /// lack vectors; 0 means nothing was left to do or the model failed. The store is free while
+    /// the model runs, so a long backlog never holds up a search or a write.
     pub fn embed_pending(&self, limit: usize) -> usize {
+        use shogun_memory::{document_vector, embed_job};
         let Some(e) = self.embedder.as_deref() else {
             return 0;
         };
-        let events = self
-            .with_conn_mut("embed.pending", |conn| {
-                shogun_memory::embed_job::embed_all_pending(conn, e, limit)
-            })
-            .unwrap_or(0);
+        let vectors = |texts: Vec<&str>| {
+            embed_job::vectors(e, &texts)
+                .map_err(|_| self.note_fault("embed.pending", MemoryFault::Query, "embed_model"))
+                .ok()
+        };
+        let mut done = 0;
+        let events = self.with_conn_mut("embed.pending", |conn| embed_job::take(conn, e, limit)).unwrap_or_default();
+        for rows in events.chunks(EMBED_AT_ONCE) {
+            let Some(vectors) = vectors(rows.iter().map(|(_, content)| content.as_str()).collect()) else {
+                return 0;
+            };
+            let Ok(stored) = self.with_conn_mut("embed.store", |conn| embed_job::store(conn, e, rows, &vectors)) else {
+                return 0;
+            };
+            done += stored;
+        }
         let documents = self
-            .with_conn_mut("embed.documents", |conn| {
-                shogun_memory::document_vector::embed_all_pending(conn, e, limit, self.now_ms())
-            })
-            .unwrap_or(0);
-        events.saturating_add(documents)
+            .with_conn_mut("embed.documents", |conn| document_vector::take(conn, e, limit, self.now_ms()))
+            .unwrap_or_default();
+        for rows in documents.chunks(EMBED_AT_ONCE) {
+            let Some(vectors) = vectors(rows.iter().map(|row| row.passage.as_str()).collect()) else {
+                return 0;
+            };
+            let now_ms = self.now_ms();
+            let Ok(stored) = self.with_conn_mut("embed.store", |conn| document_vector::store(conn, e, rows, &vectors, now_ms)) else {
+                return 0;
+            };
+            done += stored;
+        }
+        done
     }
 
     /// Open the on-disk database (runs migrations) and wrap it.

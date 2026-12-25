@@ -271,6 +271,7 @@ async fn serve_multi(root: std::path::PathBuf) -> std::io::Result<()> {
     let clock = wall_clock();
     let (embedder, line) = shogun_core::embed_models::load_configured();
     eprintln!("{FACE}: {line}");
+    let embeds = embedder.is_some();
     let keys: Arc<dyn shogun_core::tenancy::KeyProvider> = keys;
     // One connector token store (`SHOGUN_TOKEN_STORE_DIR`, else `<root>/.tokens`) for the
     // executor's sends and the operator's purge (E39), which removes a principal's entries with
@@ -321,11 +322,21 @@ async fn serve_multi(root: std::path::PathBuf) -> std::io::Result<()> {
     // One store here is a person's own machine. Open it now: the integrity check reads the whole
     // file, and the first question after a restart would otherwise wait for it. In the background,
     // so the server answers its status at once; a store that cannot open reports so when asked.
-    let on_disk = shogun_core::tenancy::dream_tick::principals_on_disk(&store);
-    if let [only] = on_disk.as_slice() {
-        let (store, only) = (store.clone(), only.clone());
-        std::thread::spawn(move || drop(store.open(&only)));
-    }
+    // With a local model, the same thread keeps that store's vectors up to date.
+    let own = store.clone();
+    std::thread::spawn(move || {
+        use shogun_core::tenancy::dream_tick::{embed_only_store, principals_on_disk};
+        if let [only] = principals_on_disk(&own).as_slice() {
+            drop(own.open(only));
+        }
+        if !embeds {
+            return;
+        }
+        loop {
+            while embed_only_store(&own, EMBED_BATCH) > 0 {}
+            std::thread::sleep(EMBED_EVERY);
+        }
+    });
     let worker = processing_interval.map(|interval| tokio::spawn(
         shogun_core::tenancy::processing_runtime::run(store, credentials, clock, interval, connectors),
     ));

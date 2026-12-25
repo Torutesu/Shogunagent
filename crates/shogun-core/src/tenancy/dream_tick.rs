@@ -254,6 +254,16 @@ pub fn principals_on_disk(store: &PrincipalStore) -> Vec<PrincipalId> {
     principals
 }
 
+/// Embed a batch of the only store on disk: a person's own machine, where no tick runs. A root
+/// with several stores is left to the tick. Returns the rows embedded, 0 when none is left.
+/// The handle is dropped after each batch, so a purge is never held off for long.
+pub fn embed_only_store(store: &PrincipalStore, batch: usize) -> usize {
+    match principals_on_disk(store).as_slice() {
+        [only] => store.open(only).map_or(0, |open| open.db().embed_pending(batch)),
+        _ => 0,
+    }
+}
+
 /// The hourly tick over `principals` through `lane`.
 pub async fn hourly_tick_with_lane<B: BatchLane>(
     store: &PrincipalStore,
@@ -381,6 +391,26 @@ mod tests {
     use shogun_memory::DbKey;
 
     const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn a_person_s_only_store_is_embedded_and_several_are_left_to_the_tick() {
+        let root = std::env::temp_dir().join(format!("shogun_embed_only_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let one = PrincipalId::parse("local").unwrap();
+        let two = PrincipalId::parse("other").unwrap();
+        let keys = EnvKeyProvider::with_default(DbKey::new([0x3c; 32]));
+        let store = PrincipalStore::new(root.clone(), Arc::new(keys), Arc::new(|| 1_000), 4)
+            .with_embedder(Some(Arc::new(shogun_memory::embed::TestEmbedder::new())));
+        assert_eq!(embed_only_store(&store, 10), 0, "nothing on disk, nothing created");
+        assert!(!store.exists(&one));
+        store.open(&one).unwrap().db().append_note("the fee is 12k").unwrap();
+        assert!(embed_only_store(&store, 10) > 0);
+        assert_eq!(embed_only_store(&store, 10), 0);
+        store.open(&two).unwrap();
+        store.open(&one).unwrap().db().append_note("the fee is 13k").unwrap();
+        assert_eq!(embed_only_store(&store, 10), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// A fake Batch lane that counts every model-bound call and answers "nothing to report".
     #[derive(Default)]

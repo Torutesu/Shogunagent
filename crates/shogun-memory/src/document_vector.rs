@@ -84,32 +84,42 @@ pub fn upsert_in(
     Ok(())
 }
 
-pub fn embed_batch(
-    conn: &mut Connection,
+/// A document waiting for its vector.
+pub struct PendingDocument {
+    id: i64,
+    digest: String,
+    /// What the model reads: title, then body.
+    pub passage: String,
+}
+
+/// Up to `limit` clean documents without a current vector, after making the embedder's model the
+/// active space ([`crate::embed_job::take`] for documents).
+pub fn take(
+    conn: &Connection,
     embedder: &dyn Embedder,
-    batch: usize,
+    limit: usize,
     now_ms: i64,
-) -> Result<usize, DocumentVectorError> {
+) -> Result<Vec<PendingDocument>, rusqlite::Error> {
     ensure_schema(conn)?;
     crate::embedding_space::activate(conn, embedder.model_id(), embedder.dim(), now_ms)?;
-    let rows = pending(conn, batch)?;
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    let passages = rows
-        .iter()
-        .map(|(_, title, body, _)| format!("{title}\n{body}"))
-        .collect::<Vec<_>>();
-    let inputs = passages.iter().map(String::as_str).collect::<Vec<_>>();
-    let embeddings = embedder.embed_passages(&inputs)?;
-    if embeddings.len() != rows.len() {
-        return Err(EmbedError::Inference("passage count mismatch".to_owned()).into());
-    }
-    if let Some(bad) = embeddings.iter().find(|v| v.len() != embedder.dim()) {
-        return Err(EmbedError::Dim { expected: embedder.dim(), got: bad.len() }.into());
-    }
+    let rows = pending(conn, limit)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, title, body, digest)| PendingDocument { id, digest, passage: format!("{title}\n{body}") })
+        .collect())
+}
+
+/// Store the vectors of `rows` in one transaction, except for a document that changed meanwhile.
+pub fn store(
+    conn: &mut Connection,
+    embedder: &dyn Embedder,
+    rows: &[PendingDocument],
+    vectors: &[Vec<f32>],
+    now_ms: i64,
+) -> Result<usize, rusqlite::Error> {
     let tx = conn.transaction()?;
-    for ((document_id, _, _, digest), embedding) in rows.iter().zip(&embeddings) {
+    let mut stored = 0;
+    for (row, vector) in rows.iter().zip(vectors) {
         let current: bool = tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM search_documents d
@@ -117,31 +127,16 @@ pub fn embed_batch(
                    AND NOT EXISTS (
                      SELECT 1 FROM search_document_invalidations i
                       WHERE i.source_table=d.source_table AND i.source_id=d.source_id))",
-            params![document_id, digest],
-            |row| row.get(0),
+            params![row.id, row.digest],
+            |found| found.get(0),
         )?;
         if current {
-            upsert_in(&tx, *document_id, digest, embedder.model_id(), embedding, now_ms)?;
+            upsert_in(&tx, row.id, &row.digest, embedder.model_id(), vector, now_ms)?;
+            stored += 1;
         }
     }
     tx.commit()?;
-    Ok(rows.len())
-}
-
-pub fn embed_all_pending(
-    conn: &mut Connection,
-    embedder: &dyn Embedder,
-    batch: usize,
-    now_ms: i64,
-) -> Result<usize, DocumentVectorError> {
-    let mut total = 0;
-    loop {
-        let embedded = embed_batch(conn, embedder, batch, now_ms)?;
-        if embedded == 0 {
-            return Ok(total);
-        }
-        total += embedded;
-    }
+    Ok(stored)
 }
 
 pub fn knn(
@@ -299,7 +294,11 @@ mod tests {
         )
         .unwrap();
         let embedder = MockEmbedder::new(E5_SMALL_DIM);
-        assert_eq!(embed_batch(&mut conn, &embedder, 10, 3).unwrap(), 1);
+        assert_eq!({
+            let rows = take(&conn, &embedder, 10, 3).unwrap();
+            let vectors = crate::embed_job::vectors(&embedder, &rows.iter().map(|row| row.passage.as_str()).collect::<Vec<_>>()).unwrap();
+            store(&mut conn, &embedder, &rows, &vectors, 3).unwrap()
+        }, 1);
         let query = embedder.embed_query("semantic distilled memory").unwrap();
         assert_eq!(knn(&conn, &query, 10).unwrap().len(), 1);
 

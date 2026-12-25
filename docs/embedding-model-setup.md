@@ -19,7 +19,7 @@ The ShogunAI developer notes this replaces are kept at
 | name (`SHOGUN_EMBED_MODEL`) | space id | licence | languages | dims | pooling | prefixes (query / passage) | cutoff (L2) | pinned |
 |---|---|---|---|---|---|---|---:|---|
 | `nomic-embed-text-v1.5` (default) | `nomic-embed-text-v1.5@384` | Apache-2.0 | English-first | 768 → 384 Matryoshka prefix (layer norm, truncate, L2) | mean | `search_query: ` / `search_document: ` | 0.70 | yes |
-| `multilingual-e5-small` (E43) | `multilingual-e5-small@384` | MIT | ~100, incl. ja, zh, es, de, fr, en | 384 native | mean, L2 | `query: ` / `passage: ` | 0.63 | **no** (see below) |
+| `multilingual-e5-small` (E43) | `multilingual-e5-small@384` | MIT | ~100, incl. ja, zh, es, de, fr, en | 384 native | mean, L2 | `query: ` / `passage: ` | 0.63 | yes |
 
 Both store 384-wide vectors in the existing `float[384]` tables (`event_vec`, V2;
 `search_document_vec`, V23), so neither needs a migration. The full reasoning for each sits on its
@@ -66,37 +66,19 @@ directories; without it the model does not load and search stays lexical.
 `models list` states per model: `installed` / `not installed` (pinned), `unpinned` /
 `hand-placed` (placeholder pins), `manual` (no files listed).
 
-## Pinning `multilingual-e5-small` (one-time, operator)
+## Pins
 
-The commit and SHA-256s of `intfloat/multilingual-e5-small` could not be read when E43 was written
-(no network to model hubs), so its `ModelSpec` carries placeholders (`UNPINNED`). Until they are
-replaced:
+Both models are pinned to a commit and a SHA-256 per file in `crates/shogun-memory/src/embed.rs`
+(`multilingual-e5-small` since 2026-12-25). To move a pin, download the files at the new commit,
+record `sha256sum` of each, and rebuild. A model whose pins are placeholders (`UNPINNED`) is refused
+by `fetch` and `verify` before any request; its files still load when placed by hand.
 
-- `shogun models fetch --model multilingual-e5-small` **refuses** before creating a directory or
-  sending a request (`not pinned in this build …`), because a placeholder would download whatever
-  the repository serves today;
-- `shogun models verify --model multilingual-e5-small` refuses: there is nothing to verify against;
-- files placed by hand still load (`installed` only checks presence), so a developer can evaluate
-  the model before pinning it.
+## Which model runs, and when vectors appear
 
-To pin it, on a machine with access to Hugging Face:
-
-```bash
-# 1. The commit to pin: the current head of the repository's main branch.
-git ls-remote https://huggingface.co/intfloat/multilingual-e5-small refs/heads/main
-# 2. The two files at exactly that commit, and their hashes.
-REV=<40-hex commit from step 1>
-curl -fL -o model.onnx     "https://huggingface.co/intfloat/multilingual-e5-small/resolve/$REV/onnx/model.onnx"
-curl -fL -o tokenizer.json "https://huggingface.co/intfloat/multilingual-e5-small/resolve/$REV/tokenizer.json"
-sha256sum model.onnx tokenizer.json
-```
-
-3. In `crates/shogun-memory/src/embed.rs`, `MULTILINGUAL_E5_SMALL`: set `revision` to the commit
-   and each file's `sha256` to its hash (lowercase hex). `ModelSpec::is_pinned` then holds, and
-   the test `the_multilingual_model_is_a_complete_spec_that_waits_for_its_pins` must be updated to
-   expect it pinned (it asserts the placeholders on purpose, so the pin is a reviewed change).
-4. Rebuild; `shogun models fetch --model multilingual-e5-small` now downloads and checks both
-   files, and `verify` checks them.
+`SHOGUN_EMBED_MODEL` wins. Without it the default runs if it is installed, else the pinned model that
+is. Restart a running server after fetching. A server with one store on disk (`shogun start`) embeds
+what is stored in the background, at most a minute after it is written; a hosted root with several
+stores leaves that to the tick (`--dream-tick`). The store is not locked while the model runs.
 
 ## Switching models: one space per store, re-embedded, never mixed
 
