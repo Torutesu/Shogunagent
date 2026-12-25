@@ -941,7 +941,7 @@ impl Db {
                 return Err(error.to_string());
             }
         };
-        let Some(result) = results.as_slice().first() else {
+        let Some(result) = results.first() else {
             self.finish_about_profile(
                 attempt.generation,
                 &attempt.request_id,

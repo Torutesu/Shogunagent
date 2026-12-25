@@ -19,7 +19,7 @@ pub struct MechanismScore {
 impl MechanismScore {
     /// Rows written per real memory. 1.000 is no repetition.
     pub fn rows_per_memory(&self) -> Option<f64> {
-        (self.memories > 0).then(|| self.rows as f64 / self.memories as f64)
+        (self.memories > 0).then_some(self.rows as f64 / self.memories as f64)
     }
 }
 

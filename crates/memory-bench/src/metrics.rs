@@ -350,13 +350,13 @@ impl QualityAccumulator {
             stale_returned: self.stale_returned,
             stale_outranked_current: self.stale_outranked_current,
             stale_rate: (self.temporal_queries > 0)
-                .then(|| self.stale_returned as f64 / self.temporal_queries as f64),
+                .then_some(self.stale_returned as f64 / self.temporal_queries as f64),
             stale_outranked_rate: (self.temporal_queries > 0)
-                .then(|| self.stale_outranked_current as f64 / self.temporal_queries as f64),
+                .then_some(self.stale_outranked_current as f64 / self.temporal_queries as f64),
             abstention_queries: self.abstention_queries,
             false_evidence: self.false_evidence,
             false_evidence_rate: (self.abstention_queries > 0)
-                .then(|| self.false_evidence as f64 / self.abstention_queries as f64),
+                .then_some(self.false_evidence as f64 / self.abstention_queries as f64),
             multi_evidence_queries: self.multi_evidence_queries,
             // Coverage is only reported when some query actually needed more than one fact.
             // On a single-fact workload it would equal recall exactly, and publishing the same

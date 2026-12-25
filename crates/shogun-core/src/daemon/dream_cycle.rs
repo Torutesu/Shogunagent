@@ -1615,6 +1615,52 @@ fn parse_job_state(s: &str) -> Option<JobState> {
     dream_ledger::parse_job_state(s)
 }
 
+/// What one classified batch did (counts only — never text): rows a match promoted, rows written
+/// fresh, and review signals recorded for the loop consolidator. Makes "the review changed
+/// nothing" diagnosable in the counts-only log line of the consolidation job and of mail triage
+/// Stage B.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Landed {
+    pub promoted: usize,
+    pub written: usize,
+    pub signals: usize,
+}
+
+/// A reviewed commitment / open loop as a typed signal: `Some(Some(_))` with its quote,
+/// `Some(None)` when it has none (dropped — it may not promote a local row either), `None` for a
+/// local-rule candidate or an entity.
+fn review_signal(
+    event_id: i64,
+    candidate: &shogun_memory::extract::Candidate,
+) -> Option<Option<shogun_memory::loops::NewSignal>> {
+    use shogun_memory::extract::Candidate;
+    use shogun_memory::loops::signal_kind;
+    let (kind, text, confidence, evidence) = match candidate {
+        Candidate::Commitment { direction, description, confidence, evidence } => {
+            (signal_kind(direction.as_str()), description, *confidence, evidence)
+        }
+        Candidate::OpenLoop { kind, description, confidence, evidence } => {
+            (signal_kind(kind.as_str()), description, *confidence, evidence)
+        }
+        Candidate::Entity(_) => return None,
+    };
+    (confidence > shogun_memory::extract::LOCAL_RULE_MAX_CONFIDENCE).then(|| {
+        evidence.as_ref().map(|quote| shogun_memory::loops::NewSignal {
+            kind,
+            text: text.clone(),
+            event_id,
+            quote: quote.clone(),
+        })
+    })
+}
+
+impl Landed {
+    /// Candidates that landed in a state row, either way.
+    pub fn total(self) -> usize {
+        self.promoted + self.written
+    }
+}
+
 #[cfg(test)]
 mod batch_sent_event_tests {
     //! #286 / OPEN-B2: the nightly `dream_batch_sent` event rides the opt-out analytics handle,
@@ -1791,51 +1837,5 @@ mod batch_sent_event_tests {
         drop(db);
         drop(h);
         assert!(events(&sent, false).is_empty());
-    }
-}
-
-/// What one classified batch did (counts only — never text): rows a match promoted, rows written
-/// fresh, and review signals recorded for the loop consolidator. Makes "the review changed
-/// nothing" diagnosable in the counts-only log line of the consolidation job and of mail triage
-/// Stage B.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Landed {
-    pub promoted: usize,
-    pub written: usize,
-    pub signals: usize,
-}
-
-/// A reviewed commitment / open loop as a typed signal: `Some(Some(_))` with its quote,
-/// `Some(None)` when it has none (dropped — it may not promote a local row either), `None` for a
-/// local-rule candidate or an entity.
-fn review_signal(
-    event_id: i64,
-    candidate: &shogun_memory::extract::Candidate,
-) -> Option<Option<shogun_memory::loops::NewSignal>> {
-    use shogun_memory::extract::Candidate;
-    use shogun_memory::loops::signal_kind;
-    let (kind, text, confidence, evidence) = match candidate {
-        Candidate::Commitment { direction, description, confidence, evidence } => {
-            (signal_kind(direction.as_str()), description, *confidence, evidence)
-        }
-        Candidate::OpenLoop { kind, description, confidence, evidence } => {
-            (signal_kind(kind.as_str()), description, *confidence, evidence)
-        }
-        Candidate::Entity(_) => return None,
-    };
-    (confidence > shogun_memory::extract::LOCAL_RULE_MAX_CONFIDENCE).then(|| {
-        evidence.as_ref().map(|quote| shogun_memory::loops::NewSignal {
-            kind,
-            text: text.clone(),
-            event_id,
-            quote: quote.clone(),
-        })
-    })
-}
-
-impl Landed {
-    /// Candidates that landed in a state row, either way.
-    pub fn total(self) -> usize {
-        self.promoted + self.written
     }
 }

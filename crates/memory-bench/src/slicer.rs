@@ -141,7 +141,7 @@ pub struct SliceReport {
 impl SliceReport {
     /// Share of events kept. The cost side of the trade.
     pub fn retention(&self) -> Option<f64> {
-        (self.events_before > 0).then(|| self.events_after as f64 / self.events_before as f64)
+        (self.events_before > 0).then_some(self.events_after as f64 / self.events_before as f64)
     }
 
     /// Share of answer-bearing events kept — the **ceiling on recall** the slice imposes.
@@ -150,7 +150,7 @@ impl SliceReport {
     /// 60% of answers has capped recall at 0.60 before retrieval has done anything at all.
     pub fn answer_retention(&self) -> Option<f64> {
         (self.answer_facts_before > 0)
-            .then(|| self.answer_facts_after as f64 / self.answer_facts_before as f64)
+            .then_some(self.answer_facts_after as f64 / self.answer_facts_before as f64)
     }
 
     /// Share of answer-bearing *events* kept — the copy-level view.
@@ -158,7 +158,7 @@ impl SliceReport {
     /// Reported next to [`Self::answer_retention`] because the gap between the two is precisely the
     /// redundancy the slice was able to exploit. They are equal when every fact is stated once.
     pub fn answer_event_retention(&self) -> Option<f64> {
-        (self.answers_before > 0).then(|| self.answers_after as f64 / self.answers_before as f64)
+        (self.answers_before > 0).then_some(self.answers_after as f64 / self.answers_before as f64)
     }
 }
 
