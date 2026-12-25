@@ -107,7 +107,16 @@ def clients(home):
     check("six clients starting at once share one server and all get answers",
           all([r.get("id") for r in one] == [1, 2] and "result" in one[1] for one in replies), replies)
     names = {tool["name"] for tool in replies[0][1]["result"]["tools"]}
-    check("the bridge lists the core tools", {"memory.recall", "memory.ingest", "state.commitments.list"} <= names)
+    check("the bridge lists the core tools and only them",
+          {"memory.recall", "memory.ingest", "state.commitments.list", "handoff.create"} <= names and len(names) < 30, names)
+    # What Codex 0.180 sends first. It drops the server when the reply lacks a field of this version.
+    first = {"jsonrpc": "2.0", "id": 0, "method": "server/discover",
+             "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}
+    done = subprocess.run([str(SHOGUN), "mcp", "--client", "codex"], env=home.env, input=json.dumps(first) + "\n",
+                          capture_output=True, text=True, timeout=30)
+    found = json.loads(done.stdout)["result"]
+    check("a client that starts with server/discover gets the specified reply",
+          "2026-07-28" in found.get("supportedVersions", []) and found.get("resultType") == "complete", found)
 
     done = home.run("ingest", json.dumps({"source": "cli", "actor": "agent:cli", "idempotency_key": "one",
                                           "events": [{"content": "The Osprey deadline is May 3."}]}))

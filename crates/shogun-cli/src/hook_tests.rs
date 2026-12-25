@@ -95,3 +95,20 @@ fn earlier_wordings_of_the_question_do_not_crowd_out_answers() {
     let block = render("Is the Kestrel launch approved?", &evidence, &[], None).unwrap();
     assert!(block.contains("not approved"), "{block}");
 }
+
+#[test]
+fn a_name_alone_is_enough_to_bring_up_what_is_known_about_it() {
+    let row = |id: i64, excerpt: &str| json!({ "event_id": id, "title": "notes", "excerpt": excerpt, "outdated": [] });
+    let store = json!({ "evidence": [
+        row(1, "The Kestrel deadline is June 24."), row(2, "Lunch is at noon on Friday."), row(3, "Fix the JSON export."),
+        row(4, "Kestrel: Mira approves."), row(5, "Kestrel uses Rust."),
+    ] });
+    let shown = |prompt: &str| render(prompt, &store, &[], None).map(|b| b.split("(event ").skip(1).map(|r| r[..1].to_string()).collect::<String>());
+    assert_eq!(shown("Draft the Kestrel status mail").as_deref(), Some("14"), "two rows at most");
+    assert_eq!(shown("Kestrelの状況メールを書いて").as_deref(), Some("14"));
+    // The first word of a sentence, a day, an acronym and a lower-case word name nothing.
+    for prompt in ["Fix this flaky parser test", "Book a room for Friday afternoon", "Parse the JSON response body", "deploy: Lunch money tracker"] {
+        assert_eq!(shown(prompt), None, "{prompt}");
+    }
+    assert_eq!(names("Ask Mira. Then update README and Osprey-2 (Heron too)"), ["Mira", "Osprey", "Heron"]);
+}

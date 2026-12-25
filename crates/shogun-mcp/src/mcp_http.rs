@@ -318,7 +318,7 @@ fn handle_unchecked(handler: &dyn McpHandler, request: &HttpRequest<'_>) -> Http
     let parsed = serde_json::from_str::<Value>(&reply).ok();
     let rpc_error = parsed.as_ref().and_then(|value| value["error"]["code"].as_i64());
     let (status, www_authenticate) = match parsed.as_ref().and_then(|value| value["error"]["code"].as_i64()) {
-        Some(-32700) => (400, None),
+        Some(-32700 | crate::mcp::UNSUPPORTED_PROTOCOL_VERSION_CODE) => (400, None),
         Some(crate::mcp::TOKEN_INVALID_CODE) => (401, Some(WWW_AUTHENTICATE)),
         _ => (200, None),
     };

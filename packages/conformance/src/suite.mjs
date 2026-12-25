@@ -179,6 +179,9 @@ export async function runSuite(options) {
     expect(result, `server/discover failed: ${short(reply.text)}`);
     expect(result.protocolVersion === PROTOCOL_VERSION, `protocolVersion is ${result.protocolVersion}`);
     expect(result.stateless === true, "stateless is not true");
+    // What the official client libraries require; without them they give the server up.
+    expect(Array.isArray(result.supportedVersions) && result.supportedVersions.includes(PROTOCOL_VERSION), `supportedVersions is ${JSON.stringify(result.supportedVersions)}`);
+    expect(result.resultType === "complete", `resultType is ${result.resultType}`);
     expect(result.capabilities && typeof result.capabilities === "object" && "tools" in result.capabilities, "capabilities.tools missing");
     expect(typeof result.serverInfo?.name === "string", "serverInfo.name missing");
   });

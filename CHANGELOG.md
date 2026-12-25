@@ -4,17 +4,6 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
 
 ## Unreleased
 
-### Fixed
-
-- On a store with many recent events, loading them after a start never finished: it was retried for ten
-  seconds, held the store meanwhile and was thrown away. It now takes a fraction of a second. On a
-  synthetic store of 50,000 events the first question after a restart went from 12.3 s to 2.3 s.
-- A server that holds one store opens it at start, so that first question no longer waits for the
-  store's integrity check unless it arrives within the first seconds.
-- `memory.recall` could answer nothing on a large store when the question named a meeting, a brief or a
-  period: the time budget ran out before the source events were searched.
-- `shogun start | head -1` ended with a panic message.
-
 ## 0.3.0 — 2026-12-25
 
 See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guidance and what was not verified.
@@ -32,9 +21,29 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 - `memory.recall` reports deadlines and submission formats that a source says changed
   (`revisions`), marks evidence still stating the old value (`outdated`), and reports unexplained
   disagreements as conflicts (schema V108; see docs/context-capture.md).
+- `shogun mcp` lists the core tools and the hand-offs, not all 70: a client sends every listed
+  definition with each model request (45 KB in Codex). `--toolset full` or `SHOGUN_MCP_TOOLSETS`
+  lists the rest, which stay callable by name either way.
+- `--auto` also adds what the store holds about a name in the prompt ("Draft the Kestrel status
+  mail"), two rows at most.
+- The guide sent to a connecting client says when to look in the store, and what a revision and a
+  conflict in a recall mean.
+- `scripts/real_clients_e2e.py` drives the real Codex and Claude Code with a scripted local model.
 
 ### Fixed
 
+- **Codex 0.180 could not use the server.** It starts with `server/discover` (MCP 2026-07-28) and the
+  reply lacked `supportedVersions` and `resultType`, so Codex dropped the server without a word in
+  its normal output. The reply now follows the specification, results to such clients carry
+  `resultType`, and an unknown protocol version is refused with the ones served.
+- On a store with many recent events, loading them after a start never finished: it was retried for ten
+  seconds, held the store meanwhile and was thrown away. It now takes a fraction of a second. On a
+  synthetic store of 50,000 events the first question after a restart went from 12.3 s to 2.3 s.
+- A server that holds one store opens it at start, so that first question no longer waits for the
+  store's integrity check unless it arrives within the first seconds.
+- `memory.recall` could answer nothing on a large store when the question named a meeting, a brief or a
+  period: the time budget ran out before the source events were searched.
+- `shogun start | head -1` ended with a panic message.
 - `memory.recall` returned nothing when a question held a word such as "deadline" or "project" and no
   reviewed state matched it; source events are now returned.
 - A read limit did not cover quotes that `memory.recall` and `memory.get_context_pack` add from

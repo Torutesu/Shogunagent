@@ -26,6 +26,8 @@ const MAX_EXCERPT_CHARS: usize = 400;
 const MAX_EVIDENCE: usize = 5;
 /// Of those, earlier prompts: they show what was worked on, not what came of it.
 const MAX_PROMPTS: usize = 2;
+/// Rows that share only a name with the prompt.
+const MAX_NAMED: usize = 2;
 const RECALL_TOKENS: usize = 1_200;
 /// The longest a prompt waits for the store, whatever happens to it. Past that the prompt goes on
 /// without context, and an answer already found is still printed.
@@ -257,6 +259,31 @@ fn relevant(terms: &[String], text: &str) -> bool {
     found >= terms.len().clamp(1, 2)
 }
 
+/// Runs of ASCII letters and digits, with where each starts: Japanese writes no space after a name.
+fn latin_words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(move |word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+}
+
+/// The names a prompt gives: "Kestrel" in "Draft the Kestrel status mail". A capital that only
+/// starts a sentence, an acronym, a day or a month names nothing.
+fn names(prompt: &str) -> Vec<&str> {
+    const DATES: &[&str] = &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        "mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    latin_words(prompt)
+        .filter(|(at, word)| {
+            let dated = word.get(..3).is_some_and(|start| DATES.contains(&start.to_ascii_lowercase().as_str()));
+            let opens = prompt[..*at].trim_end_matches([' ', '"', '\'', '`', '(']).chars().next_back()
+                .is_none_or(|c| matches!(c, '.' | '!' | '?' | ':' | '\n' | '。' | '-' | '*' | '#'));
+            let runs_on = prompt[at + word.len()..].chars().next().is_some_and(|c| !c.is_ascii() && c.is_alphabetic());
+            word.len() >= 3 && !dated && (!opens || runs_on)
+                && word.starts_with(|c: char| c.is_ascii_uppercase()) && word.contains(|c: char| c.is_ascii_lowercase())
+        })
+        .map(|(_, word)| word)
+        .collect()
+}
+
 fn words(text: &str) -> std::collections::HashSet<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(String::from).collect()
 }
@@ -306,12 +333,14 @@ fn render(prompt: &str, recall: &Value, own: &[i64], last: Option<&Value>) -> Op
             }
         }
         let evidence = list("evidence");
+        let names = names(prompt);
+        let whole = |e: &Value| format!("{} {}", e["title"].as_str().unwrap_or(""), e["excerpt"].as_str().unwrap_or(""));
         let mut fresh: Vec<&Value> = evidence
             .iter()
             .filter(|e| {
                 let id = e["event_id"].as_i64().unwrap_or_default();
-                let (title, body) = (e["title"].as_str().unwrap_or(""), e["excerpt"].as_str().unwrap_or(""));
-                !own.contains(&id) && relevant(&terms, &format!("{title} {body}")) 
+                let body = e["excerpt"].as_str().unwrap_or("");
+                !own.contains(&id) && relevant(&terms, &whole(e))
                     // An earlier wording of the same question matches best and answers nothing.
                     && !(is_prompt(e) && words(body).is_subset(&known))
             })
@@ -323,6 +352,12 @@ fn render(prompt: &str, recall: &Value, own: &[i64], last: Option<&Value>) -> Op
             prompts += usize::from(is_prompt(e));
             !is_prompt(e) || prompts <= MAX_PROMPTS
         });
+        // "Draft the Kestrel status mail" shares one word with "The Kestrel deadline is June 24".
+        let named = evidence.iter().filter(|e| {
+            !own.contains(&e["event_id"].as_i64().unwrap_or_default()) && !is_prompt(e) && !relevant(&terms, &whole(e))
+                && latin_words(&whole(e)).any(|(_, word)| names.contains(&word))
+        });
+        fresh.extend(named.take(MAX_NAMED));
         for e in fresh.into_iter().take(MAX_EVIDENCE) {
             let stale: String = e["outdated"]
                 .as_array()

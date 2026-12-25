@@ -186,6 +186,8 @@ Since 2026-10-14 the app connects the AI apps it finds with `read` access and no
 2. `SHOGUN_MCP_TOOLSETS` in the entry's `env` block (`all` and `full` mean the same; a list such as `core,meeting,mail` adds groups).
 3. Neither: `core`. The generated **Add to ...** entries carry neither, so they list core.
 
+`shogun mcp`, the bridge `shogun connect` sets up, follows the same order; with neither it lists `core,handoff`. The server's own `/mcp` lists every tool.
+
 - `core` (always included): `memory.search` (with `limit`, `from_ms`/`to_ms`, `source_kind`), `memory.get_context`, `memory.get_periods` (stored hour/day/week/month summaries for a window), `memory.get_context_pack`, `memory.get_wrap`, `memory.append_note`, `profile.whoami`, `state.commitments.list`, `state.open_loops.list`, `state.people.list` / `.get`, `state.projects.list` / `.get`, `meeting.list` / `.search` / `.recap.get` / `.transcript.get`, `wiki.evidence`, `actions.execute`, `actions.status`.
 - Other groups: `files` (`memory.fs`: `/memories` as files, the memory tool's operations), `governance` (`approvals.list`, `approvals.get`, `audit.list`, `acl.list`: remote approvals, the audit log and access grants, reads only), `import`, `state`, `meeting`, `mail`, `visual_recall`, `voice`, `skills`, `wiki`, `web`, `export`, `translate`, `settings`, `forms`. The full table is in [`docs/specs/mcp-tool-surface.md`](specs/mcp-tool-surface.md) §7.
 - An unknown group id in the env var is ignored with one warning on stderr; in `--toolset` it is an error (the server refuses to start rather than list a different surface).

@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use shogun_mcp::memory_api::Tool;
+use shogun_mcp::toolsets::Toolsets;
+
 use crate::http;
 
 pub const VERBS: &[&str] = &["demo", "start", "stop", "connect", "disconnect", "access", "mcp", "hook"];
@@ -53,7 +56,7 @@ pub fn run(args: &[String]) -> ExitCode {
             Verb::Connect { client, print, auto } => connect(client, print, auto),
             Verb::Disconnect { client } => disconnect(client),
             Verb::Access(change) => access(change),
-            Verb::Mcp { client } => mcp(client),
+            Verb::Mcp { client, tools } => mcp(client, &tools),
             // A hook never fails the turn it runs in: whatever goes wrong, the prompt goes on.
             Verb::Hook => {
                 crate::hook::run();
@@ -83,7 +86,7 @@ enum Verb {
     Disconnect { client: &'static str },
     /// `None` lists what each client may read; writers `None` lifts the client's limit.
     Access(Option<(&'static str, Option<Vec<&'static str>>)>),
-    Mcp { client: &'static str },
+    Mcp { client: &'static str, tools: Toolsets },
     Hook,
 }
 
@@ -98,6 +101,16 @@ fn known(name: &str, among: &'static [&'static str]) -> Outcome<&'static str> {
         .copied()
         .find(|client| *client == name)
         .ok_or_else(|| format!("unknown client `{name}` (expected {})", among.join(", ")))
+}
+
+/// What a client lists unless its entry says otherwise: the core set and the hand-offs the
+/// handshake's guide names. A client sends every listed definition with every model request
+/// (Codex: 45 KB for all of them); the others stay callable by name.
+fn listed_by_default() -> Toolsets {
+    match std::env::var_os(shogun_mcp::toolsets::ENV_VAR) {
+        Some(_) => Toolsets::from_env(),
+        None => Toolsets::parse(Some("core,handoff")).0,
+    }
 }
 
 fn parse(args: &[String]) -> Outcome<Verb> {
@@ -132,8 +145,22 @@ fn parse(args: &[String]) -> Outcome<Verb> {
         ["access", ..] => Err("expected `shogun access`, or `shogun access <client> own | all | <client>,<client>`".into()),
         // Never a usage error: exit 2 from a hook would block the user's prompt.
         ["hook", ..] => Ok(Verb::Hook),
-        ["mcp"] => Ok(Verb::Mcp { client: "other" }),
-        ["mcp", "--client", name] => Ok(Verb::Mcp { client: known(name, CLIENTS)? }),
+        ["mcp", flags @ ..] => {
+            let (mut client, mut tools) = ("other", None);
+            for flag in flags.chunks(2) {
+                match flag {
+                    ["--client", name] => client = known(name, CLIENTS)?,
+                    ["--toolset", list] => match Toolsets::parse(Some(list)) {
+                        (_, unknown) if unknown > 0 || list.trim().is_empty() => {
+                            return Err(format!("--toolset must be core, full or group ids ({})", shogun_mcp::toolsets::known_ids()))
+                        }
+                        (chosen, _) => tools = Some(chosen),
+                    },
+                    _ => return Err("expected `shogun mcp [--client <name>] [--toolset core|full|<groups>]`".into()),
+                }
+            }
+            Ok(Verb::Mcp { client, tools: tools.unwrap_or_else(listed_by_default) })
+        }
         [verb, ..] => Err(format!("unexpected arguments after `{verb}` (see `shogun help`)")),
         [] => Err("missing command".into()),
     }
@@ -856,9 +883,16 @@ fn forward(line: &str, mut send: impl FnMut(&str, Option<&str>, &str) -> Outcome
     })
 }
 
+/// Leave only the tools of `tools` in a `tools/list` reply; any other reply is untouched.
+fn keep_listed(reply: &mut Value, tools: &Toolsets) {
+    if let Some(Value::Array(listed)) = reply.pointer_mut("/result/tools") {
+        listed.retain(|tool| tool["name"].as_str().and_then(Tool::from_wire).is_some_and(|tool| tools.lists(tool)));
+    }
+}
+
 /// The stdio MCP server a client runs: every message goes to the local server under the client's
 /// own token. The server is started when it is not running, so a client works after a reboot.
-fn mcp(client: &str) -> Outcome<()> {
+fn mcp(client: &str, tools: &Toolsets) -> Outcome<()> {
     let store = Store::home()?;
     store.ensure_running()?;
     let mut input = std::io::stdin().lock();
@@ -882,7 +916,8 @@ fn mcp(client: &str) -> Outcome<()> {
             http::request_with(port, "POST", "/mcp", Some(&token), Some(body), &headers)
                 .map_err(|e| format!("Cannot reach the local ShogunAgent server ({}).", e.kind()))
         });
-        if let Some(reply) = reply {
+        if let Some(mut reply) = reply {
+            keep_listed(&mut reply, tools);
             if writeln!(output, "{reply}").and_then(|()| output.flush()).is_err() {
                 return Ok(()); // The client is gone.
             }

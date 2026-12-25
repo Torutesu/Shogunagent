@@ -132,7 +132,7 @@ function fakeServer(faults = {}) {
         case "initialize":
           return reply({ protocolVersion: "2026-07-28", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } });
         case "server/discover":
-          return reply({ protocolVersion: "2026-07-28", stateless: true, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } });
+          return reply({ protocolVersion: "2026-07-28", stateless: true, resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } });
         case "tools/list": {
           if (!authed) return fail({ code: -32001, message: "unauthorized" });
           const tools = [...level.keys()].map((n) => ({ name: n, description: `${n} does a thing.`, inputSchema: { type: "object", properties: {} }, annotations: annotations(n) }));
