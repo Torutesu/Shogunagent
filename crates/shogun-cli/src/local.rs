@@ -864,7 +864,7 @@ fn forget(asked: &Value, yes: bool) -> Outcome<()> {
         }
     }
     println!("{}", forgotten_line(&done));
-    println!("Saved notes, exports, backups and what a client already sent to its model are not affected.");
+    println!("Not affected: notes and commitments entered directly, exports, backups, and what a client already sent to its model.");
     Ok(())
 }
 

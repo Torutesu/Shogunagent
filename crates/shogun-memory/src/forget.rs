@@ -6,7 +6,8 @@
 //! commitments and open loops that nothing else supports. State another record also supports
 //! stays, with the evidence that is left.
 //!
-//! What it does not reach: saved notes (`memory.notes`), meetings (`session::delete_meeting`
+//! What it does not reach: what was written down directly rather than read from a record (saved
+//! notes, and commitments and open loops made with `state.create`), meetings (`session::delete_meeting`
 //! takes the transcript with them), and copies that left the store: exports, backups, and what an
 //! agent already sent to its model.
 
@@ -153,6 +154,7 @@ pub fn forget(
         [&ids],
     )?;
     let summaries = remove_summaries(&tx, &ids, oldest)?;
+    let candidates = crate::maintenance::supported_by(&tx, &ids)?;
 
     for id in &records {
         crate::search_documents::delete_canonical_event_in(&tx, *id)?;
@@ -175,7 +177,7 @@ pub fn forget(
         params![threads, now],
     )?;
 
-    let swept = crate::maintenance::sweep_state(&tx)?;
+    let swept = crate::maintenance::sweep_state(&tx, &candidates)?;
     for (table, ids) in swept.tables() {
         for id in ids {
             crate::state_edit::tombstone(&tx, table, *id, now, ctx)?;

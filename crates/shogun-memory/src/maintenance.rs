@@ -909,6 +909,16 @@ pub fn delete_since(conn: &mut Connection, cutoff_ts: i64) -> Result<DeleteRepor
         tx.query_row("SELECT count(*) FROM period_summary_event_provenance", [], |row| row.get(0))?;
     let period_summary_child_provenance_before: usize =
         tx.query_row("SELECT count(*) FROM period_summary_child_provenance", [], |row| row.get(0))?;
+    let mut candidates = supported_by(&tx, &serde_json::json!(event_ids).to_string())?;
+    // What was written down directly in the window goes too: it has no evidence to go with.
+    for (table, ids) in [
+        ("people", &mut candidates.people),
+        ("projects", &mut candidates.projects),
+        ("commitments", &mut candidates.commitments),
+        ("open_loops", &mut candidates.open_loops),
+    ] {
+        ids.extend(ids_for(&tx, &format!("SELECT id FROM {table} WHERE created_at >= ?1"), cutoff_ts)?);
+    }
     let mut events = 0;
     for event_id in &event_ids {
         events += usize::from(crate::search_documents::delete_canonical_event_in(
@@ -1105,7 +1115,7 @@ pub fn delete_since(conn: &mut Connection, cutoff_ts: i64) -> Result<DeleteRepor
         [],
     )?;
 
-    let swept = sweep_state(&tx)?;
+    let swept = sweep_state(&tx, &candidates)?;
     settle_event_ids(&tx)?;
 
     let search_documents_after: usize = tx.query_row(
@@ -1179,38 +1189,61 @@ impl SweptState {
     }
 }
 
-/// Orphan sweep: any state row with no surviving provenance is removed (children first), with its
-/// index entry and whatever else names it by id.
-pub(crate) fn sweep_state(tx: &Connection) -> Result<SweptState, rusqlite::Error> {
-    let commitments = sweep_orphans(tx, "commitments")?;
-    let open_loops = sweep_orphans(tx, "open_loops")?;
-    // A SURVIVING commitment/open_loop/thread can still reference a person/project that just
-    // lost its last provenance (their evidence lives in different events). Null those links
-    // before the parent sweep: with foreign_keys=ON and no ON DELETE clause, the sweep would
-    // otherwise FK-fail and roll back the entire deletion.
-    tx.execute(
-        "UPDATE commitments SET counterparty_id = NULL WHERE counterparty_id IN
-             (SELECT id FROM people WHERE id NOT IN
-                 (SELECT state_id FROM state_provenance WHERE state_table='people'))",
-        [],
-    )?;
-    tx.execute(
-        "UPDATE open_loops SET counterparty_id = NULL WHERE counterparty_id IN
-             (SELECT id FROM people WHERE id NOT IN
-                 (SELECT state_id FROM state_provenance WHERE state_table='people'))",
-        [],
-    )?;
-    for table in ["commitments", "open_loops", "threads"] {
-        tx.execute(
-            &format!(
-                "UPDATE {table} SET project_id = NULL WHERE project_id IN
-                     (SELECT id FROM projects WHERE id NOT IN
-                         (SELECT state_id FROM state_provenance WHERE state_table='projects'))"
-            ),
-            [],
-        )?;
+/// The state rows a deletion can leave without support: those the doomed events (a JSON list of
+/// ids) are evidence for. Read it before the events go. A row that never had evidence, such as a
+/// commitment the user wrote down, is not among them.
+pub(crate) fn supported_by(tx: &Connection, event_ids: &str) -> Result<SweptState, rusqlite::Error> {
+    let of = |table: &str| -> Result<Vec<i64>, rusqlite::Error> {
+        tx.prepare(
+            "SELECT DISTINCT state_id FROM state_provenance
+              WHERE state_table = ?1 AND event_id IN (SELECT value FROM json_each(?2))",
+        )?
+        .query_map([table, event_ids], |row| row.get(0))?
+        .collect()
+    };
+    Ok(SweptState {
+        people: of("people")?,
+        projects: of("projects")?,
+        commitments: of("commitments")?,
+        open_loops: of("open_loops")?,
+    })
+}
+
+/// Orphan sweep: remove the rows among `candidates` that no evidence supports any more, with their
+/// index entries and whatever else names them by id.
+pub(crate) fn sweep_state(tx: &Connection, candidates: &SweptState) -> Result<SweptState, rusqlite::Error> {
+    let orphans = |table: &str, ids: &[i64]| -> Result<Vec<i64>, rusqlite::Error> {
+        tx.prepare(&format!(
+            "SELECT id FROM {table} WHERE id IN (SELECT value FROM json_each(?1))
+                AND id NOT IN (SELECT state_id FROM state_provenance WHERE state_table = '{table}') ORDER BY id"
+        ))?
+        .query_map([serde_json::json!(ids).to_string()], |row| row.get(0))?
+        .collect()
+    };
+    let swept = SweptState {
+        people: orphans("people", &candidates.people)?,
+        projects: orphans("projects", &candidates.projects)?,
+        commitments: orphans("commitments", &candidates.commitments)?,
+        open_loops: orphans("open_loops", &candidates.open_loops)?,
+    };
+    // A surviving commitment, open loop or thread can still name a person or project that goes
+    // (their evidence is in different events). With foreign_keys=ON and no ON DELETE clause that
+    // would fail and roll back the whole deletion, so those links are cleared.
+    for (table, ids) in swept.tables() {
+        let (column, holders): (&str, &[&str]) = match table {
+            "people" => ("counterparty_id", &["commitments", "open_loops"]),
+            "projects" => ("project_id", &["commitments", "open_loops", "threads"]),
+            _ => ("", &[]),
+        };
+        let ids = serde_json::json!(ids).to_string();
+        for holder in holders {
+            tx.execute(
+                &format!("UPDATE {holder} SET {column} = NULL WHERE {column} IN (SELECT value FROM json_each(?1))"),
+                [&ids],
+            )?;
+        }
+        tx.execute(&format!("DELETE FROM {table} WHERE id IN (SELECT value FROM json_each(?1))"), [&ids])?;
     }
-    let swept = SweptState { commitments, open_loops, people: sweep_orphans(tx, "people")?, projects: sweep_orphans(tx, "projects")? };
     // Ids are reused, so nothing may keep naming a row that is gone.
     tx.execute(
         "DELETE FROM state_disputes WHERE state_table = 'commitments'
@@ -1248,15 +1281,6 @@ pub(crate) fn settle_event_ids(tx: &Connection) -> Result<(), rusqlite::Error> {
         [],
     )?;
     Ok(())
-}
-
-/// Delete `table`'s rows that no provenance row supports, and say which.
-fn sweep_orphans(tx: &Connection, table: &'static str) -> Result<Vec<i64>, rusqlite::Error> {
-    let mut stmt = tx.prepare(&format!(
-        "DELETE FROM {table} WHERE id NOT IN (SELECT state_id FROM state_provenance WHERE state_table = '{table}') RETURNING id"
-    ))?;
-    let ids = stmt.query_map([], |row| row.get(0))?.collect();
-    ids
 }
 
 #[cfg(test)]
@@ -1302,6 +1326,28 @@ mod tests {
 
     // shadow the crate import path for the test helper
     use crate::state::insert_commitment;
+
+    /// A commitment the user wrote down has no evidence, and so nothing that can be taken away.
+    #[test]
+    fn what_the_user_wrote_down_outlives_records_it_never_came_from() {
+        let mut conn = crate::open_in_memory().unwrap();
+        seed(&mut conn);
+        let own = |conn: &mut Connection, now: i64| {
+            let request = crate::state_edit::parse_create_request(r#"{"table":"commitments","description":"call the bank","person_id":1}"#).unwrap();
+            crate::state_edit::create_state(conn, &request, now).unwrap().unwrap()
+        };
+        let old = own(&mut conn, 5);
+        let recent = own(&mut conn, 50);
+        let left = |conn: &Connection| -> Vec<i64> {
+            conn.prepare("SELECT id FROM commitments").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        assert_eq!(delete_since(&mut conn, 20).unwrap().commitments, 1);
+        assert!(left(&conn).contains(&old) && !left(&conn).contains(&recent));
+        let which = crate::forget::Selection { ids: vec![1], ..Default::default() };
+        let done = crate::forget::forget(&mut conn, &which, 60, &crate::actor::current_write()).unwrap();
+        assert_eq!((done.people, done.commitments), (1, 1), "Alice and the report came from the record");
+        assert_eq!(left(&conn), [old]);
+    }
 
     #[test]
     fn a_relation_read_from_a_record_goes_with_it() {

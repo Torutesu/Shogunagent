@@ -210,7 +210,7 @@ fn the_owner_forgets_records_and_no_tool_finds_them_again() {
     let server = Server::start("forget");
     let gone = server.save(HIDDEN, "Kestrel deadline moved from June 18 to June 24. Reviewer is Xylophone.", "h1");
     let kept = server.save(SHARED, "Kestrel budget approved by Tamsin.", "s1");
-    let made = server.post(HIDDEN, "/v1/state/create", &json!({ "table": "commitments", "description": "Send Kestrel notes to Xylophone" }));
+    let made = server.post(HIDDEN, "/v1/state/create", &json!({ "table": "commitments", "description": "Book the Heron room" }));
     assert!(matches!(made.status, 200 | 202), "{}", made.body);
     assert!(server.tool(SHARED, "memory.recall", &json!({ "query": "Kestrel" })).contains("Xylophone"));
     let ask = |token: &str, op: &str, body: Value| server.post(token, &format!("/v1/records/{op}"), &body);
@@ -244,6 +244,8 @@ fn the_owner_forgets_records_and_no_tool_finds_them_again() {
     }
     assert!(server.tool(SHARED, "memory.recall", &json!({ "query": "Kestrel" })).contains("Tamsin"));
     assert!(server.get(SHARED, "/v1/audit?limit=500").body.contains("\"records.forget\""));
+    let entered = server.get(SHARED, "/v1/state/commitments").body;
+    assert!(entered.contains("Heron room"), "entered directly, not read from a record: {entered}");
 
     // The same save again is still a repeat, not a way back in.
     let body = json!({ "events": [{ "content": "Kestrel deadline moved from June 18 to June 24. Reviewer is Xylophone." }], "source": "harness", "actor": "codex", "idempotency_key": "h1" });
