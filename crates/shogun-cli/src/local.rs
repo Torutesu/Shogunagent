@@ -836,9 +836,9 @@ fn connect(client: &str, print: bool, auto: bool) -> Outcome<()> {
         let entry = json_entry(&exe, &args, home.as_deref());
         change_config(&config_file(client)?, |current| merged_config(current, &entry))?;
     }
-    if let Some(title) = crate::hook::title(client).filter(|_| auto) {
-        println!("\nAutomatic context is on for every {title} session on this machine:");
-        println!("  - your prompts and {title}'s final answers are saved to your local encrypted store;");
+    if let Some(agent) = crate::hook::title(client).filter(|_| auto) {
+        println!("\nAutomatic context is on for every {agent} session on this machine:");
+        println!("  - your prompts and {agent}'s final answers are saved to your local encrypted store;");
         println!("  - what the store holds about a prompt is added to it, and so sent to your model provider.");
         if client == "codex" {
             println!("One more step: start `codex` and trust the 2 new hooks when it asks. Until then it does not run them.");
