@@ -30,7 +30,8 @@ fn parses_the_local_verbs_and_refuses_the_rest() {
     assert!(parse(&args("connect")).unwrap_err().contains("claude-code"));
     assert!(parse(&args("connect emacs")).unwrap_err().contains("unknown client"));
     assert_eq!(parse(&args("connect claude-code --auto")).unwrap(), Verb::Connect { client: "claude-code", print: false, auto: true });
-    assert!(parse(&args("connect codex --auto")).unwrap_err().contains("claude-code only"));
+    assert!(matches!(parse(&args("connect codex --auto")), Ok(Verb::Connect { client: "codex", auto: true, .. })));
+    assert!(parse(&args("connect cursor --auto")).unwrap_err().contains("claude-code and codex only"));
     assert!(parse(&args("connect codex --force")).is_err());
     assert_eq!(parse(&args("disconnect cursor")).unwrap(), Verb::Disconnect { client: "cursor" });
     assert!(parse(&args("start now")).is_err());

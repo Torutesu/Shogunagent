@@ -59,8 +59,8 @@ pub fn run(args: &[String]) -> ExitCode {
             Verb::Access(change) => access(change),
             Verb::Mcp { client, tools } => mcp(client, &tools),
             // A hook never fails the turn it runs in: whatever goes wrong, the prompt goes on.
-            Verb::Hook => {
-                crate::hook::run();
+            Verb::Hook(client) => {
+                crate::hook::run(&client);
                 Ok(())
             }
         },
@@ -88,7 +88,7 @@ enum Verb {
     /// `None` lists what each client may read; writers `None` lifts the client's limit.
     Access(Option<(&'static str, Option<Vec<&'static str>>)>),
     Mcp { client: &'static str, tools: Toolsets },
-    Hook,
+    Hook(String),
 }
 
 /// Clients whose reads can be limited: every token but the user's own command line.
@@ -126,8 +126,8 @@ fn parse(args: &[String]) -> Outcome<Verb> {
             if let Some(other) = flags.iter().find(|flag| !matches!(**flag, "--auto" | "--print")) {
                 return Err(format!("unknown flag `{other}` (expected --auto or --print)"));
             }
-            if auto && client != "claude-code" {
-                return Err("--auto works with claude-code only".into());
+            if auto && crate::hook::title(client).is_none() {
+                return Err("--auto works with claude-code and codex only".into());
             }
             Ok(Verb::Connect { client, print: flags.contains(&"--print"), auto })
         }
@@ -145,7 +145,7 @@ fn parse(args: &[String]) -> Outcome<Verb> {
         }
         ["access", ..] => Err("expected `shogun access`, or `shogun access <client> own | all | <client>,<client>`".into()),
         // Never a usage error: exit 2 from a hook would block the user's prompt.
-        ["hook", ..] => Ok(Verb::Hook),
+        ["hook", rest @ ..] => Ok(Verb::Hook(rest.first().copied().unwrap_or_default().to_string())),
         ["mcp", flags @ ..] => {
             let (mut client, mut tools) = ("other", None);
             for flag in flags.chunks(2) {
@@ -779,20 +779,24 @@ fn change_config(path: &Path, change: impl Fn(Option<&str>) -> Outcome<Option<St
     Ok(())
 }
 
-/// Claude Code's user settings, where hooks live.
-fn hook_settings() -> Outcome<PathBuf> {
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+/// The client's user settings, where hooks live.
+fn hook_settings(client: &str) -> Outcome<PathBuf> {
+    let (variable, folder, file) = match client {
+        "codex" => ("CODEX_HOME", ".codex", "hooks.json"),
+        _ => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
+    };
+    let dir = std::env::var_os(variable)
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".claude")))
+        .or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(folder)))
         .ok_or("HOME is not set")?;
-    Ok(dir.join("settings.json"))
+    Ok(dir.join(file))
 }
 
 fn connect(client: &str, print: bool, auto: bool) -> Outcome<()> {
     let (exe, args, home) = client_entry(client)?;
     let command = add_command(client, &exe, &args, home.as_deref());
-    let hook = crate::hook::command_line(&shell_quote(&exe), home.as_deref().map(shell_quote).as_deref());
+    let hook = crate::hook::command_line(client, &shell_quote(&exe), home.as_deref().map(shell_quote).as_deref());
     if print {
         match command {
             Some(words) => println!("{}", words.iter().map(|w| shell_quote(w)).collect::<Vec<_>>().join(" ")),
@@ -802,7 +806,7 @@ fn connect(client: &str, print: bool, auto: bool) -> Outcome<()> {
             }
         }
         if auto {
-            println!("\n# {}\n{}", hook_settings()?.display(), crate::hook::with_hooks(None, &hook)?.unwrap_or_default());
+            println!("\n# {}\n{}", hook_settings(client)?.display(), crate::hook::with_hooks(None, &hook)?.unwrap_or_default());
         }
         return Ok(());
     }
@@ -810,7 +814,7 @@ fn connect(client: &str, print: bool, auto: bool) -> Outcome<()> {
     let again = format!("{} connect {client}{}", typed(), if auto { " --auto" } else { "" });
     // First: they work without the client's own command.
     if auto {
-        change_config(&hook_settings()?, |current| crate::hook::with_hooks(current, &hook))?;
+        change_config(&hook_settings(client)?, |current| crate::hook::with_hooks(current, &hook))?;
     }
     if let Some(words) = command {
         // An earlier entry may name a moved binary or another store, and a client may refuse a name
@@ -832,10 +836,14 @@ fn connect(client: &str, print: bool, auto: bool) -> Outcome<()> {
         let entry = json_entry(&exe, &args, home.as_deref());
         change_config(&config_file(client)?, |current| merged_config(current, &entry))?;
     }
-    if auto {
-        println!("\nAutomatic context is on for every Claude Code session on this machine:");
-        println!("  - your prompts and Claude's final answers are saved to your local encrypted store;");
+    if let Some(title) = crate::hook::title(client).filter(|_| auto) {
+        println!("\nAutomatic context is on for every {title} session on this machine:");
+        println!("  - your prompts and {title}'s final answers are saved to your local encrypted store;");
         println!("  - what the store holds about a prompt is added to it, and so sent to your model provider.");
+        if client == "codex" {
+            println!("One more step: start `codex` and trust the 2 new hooks when it asks. Until then it does not run them.");
+            println!("Codex hands their text to its model as developer instructions, marked by us as data.");
+        }
     }
     println!("\nRestart {client}, then ask it: \"What does ShogunAgent know about my work?\"");
     println!("It can read and add to your local store. What it reads goes to its own model provider.");
@@ -865,8 +873,8 @@ fn remove_command(client: &str) -> Option<&'static [&'static str]> {
 /// Undo [`connect`]. The store stays.
 fn disconnect(client: &str) -> Outcome<()> {
     let own = remove_command(client);
-    if client == "claude-code" {
-        change_config(&hook_settings()?, crate::hook::without_hooks)?;
+    if crate::hook::title(client).is_some() {
+        change_config(&hook_settings(client)?, crate::hook::without_hooks)?;
     }
     match own {
         Some(words) => {
@@ -1049,7 +1057,7 @@ fn demo() -> Outcome<()> {
 
     println!("\n{}", s.dim("The throwaway store is deleted now. To keep one for your own agents:"));
     println!("  {}", s.bold(&format!("{} connect claude-code --auto", typed())));
-    println!("  {}", s.bold(&format!("{} connect codex", typed())));
+    println!("  {}", s.bold(&format!("{} connect codex --auto", typed())));
     Ok(())
 }
 

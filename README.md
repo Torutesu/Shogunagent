@@ -41,7 +41,7 @@ The build needs Rust, a C/C++ toolchain and a few GB of disk (on Linux also `cla
 
 ```sh
 shogun connect claude-code --auto
-shogun connect codex
+shogun connect codex --auto
 ```
 
 `connect` starts your local server, creates your store in `~/.shogunagent` and adds ShogunAgent to the client. Also: `cursor`, `claude-desktop`. `shogun disconnect <client>` undoes it. To update, run the install script again: your store is kept, and the running server is replaced the next time a client uses it.
@@ -49,7 +49,7 @@ shogun connect codex
 | | What happens |
 |---|---|
 | `connect <client>` | The agent gets tools to look things up and to save what it learned. It decides when. |
-| `connect claude-code --auto` | Nothing to remember to ask for. Every prompt gets what the store holds about it, and a new session starts from the last answer in that folder. Your prompts and Claude's final answers are saved to the local store. |
+| `connect claude-code --auto`, `connect codex --auto` | Nothing to remember to ask for. Every prompt gets what the store holds about it, and a new session starts from the last answer in that folder. Your prompts and the agent's final answers are saved to the local store. In Codex, trust the two new hooks when it asks. |
 
 Then use any of it from the terminal: `shogun recall "Kestrel deadline"`.
 

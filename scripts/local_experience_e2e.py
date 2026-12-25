@@ -49,9 +49,9 @@ class Home:
         return subprocess.run([str(SHOGUN), *args], input=stdin, capture_output=True, text=True,
                               timeout=60, env=dict(self.env, **env))
 
-    def hook(self, event, session, **fields):
+    def hook(self, event, session, client="claude-code", **fields):
         body = {"session_id": session, "cwd": str(self.project), "hook_event_name": event, **fields}
-        done = self.run("hook", "claude-code", stdin=json.dumps(body))
+        done = self.run("hook", client, stdin=json.dumps(body))
         assert done.returncode == 0, done.stderr
         return done.stdout
 
@@ -202,6 +202,22 @@ def automatic(home):
     check("another client reads what Claude Code did", any("Mira reviews Kestrel" in e["excerpt"] for e in codex), codex)
     clear = [str(p) for p in home.store.rglob("*") if p.is_file() and b"Kestrel" in p.read_bytes()]
     check("no text is stored in clear", not clear, clear)
+
+    done = home.run("connect", "codex", "--auto")
+    check("Codex --auto installs its hooks and says they must be trusted",
+          set(json.loads((home.home / ".codex/hooks.json").read_text())["hooks"]) == {"UserPromptSubmit", "Stop"}
+          and "trust the 2 new hooks" in done.stdout, done.stdout + done.stderr)
+    handed = home.hook("UserPromptSubmit", "c1", client="codex", prompt="continue")
+    check("a new Codex session starts from Claude Code's last answer in the folder", "Mira reviews Kestrel" in handed, handed)
+    home.hook("Stop", "c1", client="codex", last_assistant_message="Budget for Kestrel approved by Mira.")
+    back = home.ask("s5", "continue")
+    check("and Claude Code from what Codex answered", "Budget for Kestrel approved" in back, back)
+    home.run("access", "codex", "own")
+    limited = home.hook("UserPromptSubmit", "c2", client="codex", prompt="Who reviews Kestrel and what about the plan?")
+    check("a read limit holds for Codex's hooks", "Updated plan.md" not in limited and "June 24" not in limited, limited)
+    home.run("access", "codex", "all")
+    home.run("disconnect", "codex")
+    check("disconnect removes Codex's hooks", (home.home / ".codex/hooks.json").read_text() == "{}\n")
 
     bad = home.run("hook", "claude-code", stdin="garbage")
     down = home.run("hook", "claude-code", stdin=json.dumps({"session_id": "x", "cwd": "/", "hook_event_name": "UserPromptSubmit",

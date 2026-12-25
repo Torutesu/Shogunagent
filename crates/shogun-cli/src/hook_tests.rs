@@ -28,6 +28,10 @@ fn hooks_join_the_users_own_and_leave_no_trace() {
     let only = with_hooks(None, COMMAND).unwrap().unwrap();
     assert_eq!(without_hooks(Some(&only)).unwrap().unwrap(), "{}\n");
     assert_eq!(without_hooks(Some(current)).unwrap(), None);
+    for client in ["claude-code", "codex"] {
+        let theirs = with_hooks(None, &command_line(client, "/opt/shogun", Some("/a"))).unwrap().unwrap();
+        assert_eq!(without_hooks(Some(&theirs)).unwrap().unwrap(), "{}\n", "{client}");
+    }
     for broken in ["{,", "[]", r#"{"hooks":[]}"#, r#"{"hooks":{"Stop":{}}}"#] {
         assert!(with_hooks(Some(broken), COMMAND).unwrap_err().contains("nothing was changed"));
     }
@@ -81,7 +85,7 @@ fn earlier_wordings_of_the_question_do_not_crowd_out_answers() {
         row(2, asked, "draft the kestrel launch note!"),
         row(3, asked, "Kestrel launch: compare vendors"),
         row(4, asked, "Kestrel launch: book a room"),
-        row(5, asked, "Kestrel launch: fix the slides"),
+        row(5, "Codex asked in app", "Kestrel launch: fix the slides"),
         row(6, "Claude Code answered in app", "The Kestrel launch note is in notes.md"),
         row(7, "Mail", "Kestrel launch is not approved"),
     ] });

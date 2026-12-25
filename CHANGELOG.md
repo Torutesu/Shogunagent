@@ -12,8 +12,9 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 
 - `shogun demo`, `start`, `stop`, `connect`, `disconnect` and `mcp`: a local encrypted store and its
   server without keys to create or terminals to keep open.
-- `shogun connect claude-code --auto`: Claude Code hooks that add what the store holds about a prompt
-  and save prompts and final answers locally. Opt-in.
+- `shogun connect claude-code --auto` and `shogun connect codex --auto`: hooks that add what the store
+  holds about a prompt and save prompts and final answers locally. A new session in either starts from
+  the last answer in the folder, whichever gave it. Opt-in; Codex asks you to trust its hooks first.
 - `shogun access`: limit what a connected client reads to its own records, or to those of the clients
   you name (`POST /v1/acl/limit`, `shogun acl limit`; schema V109, see docs/memory-api-mcp.md). No
   limit is set by default.
