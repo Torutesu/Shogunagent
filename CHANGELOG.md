@@ -26,6 +26,8 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
   lists the rest, which stay callable by name either way.
 - `--auto` also adds what the store holds about a name in the prompt ("Draft the Kestrel status
   mail"), two rows at most.
+- `shogun models fetch --model multilingual-e5-small`: optional search by meaning, in Japanese and
+  across languages too. Off until a model is fetched (docs/embedding-model-setup.md).
 - The guide sent to a connecting client says when to look in the store, and what a revision and a
   conflict in a recall mean.
 - `scripts/real_clients_e2e.py` drives the real Codex and Claude Code with a scripted local model.

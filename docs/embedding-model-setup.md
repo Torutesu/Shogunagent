@@ -44,9 +44,10 @@ encoder, mean pooling over the attention mask, a `tokenizer.json`), with a permi
   a 384 prefix is not a valid embedding, and a 768 table would need a migration.
 - **nomic-embed-text-v1.5** stays the default: pinned, English-first, Matryoshka.
 
-The default does not change in E43. A principal whose memory is mostly not English opts in with
-`SHOGUN_EMBED_MODEL=multilingual-e5-small`; making it the default waits for the owner's
-calibration run (below).
+The default is nomic, which is strict enough to add almost nothing to word search. To find reworded
+questions, Japanese, or an answer in another language, fetch `multilingual-e5-small`. It also returns
+the nearest row more often when nothing was recorded, so it stays a choice
+(`docs/benchmarks/README.md`, "Measured with the real models").
 
 ## Fetch, verify, list
 

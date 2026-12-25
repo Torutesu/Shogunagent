@@ -1241,16 +1241,6 @@ impl Db {
         embedder.embed_query(text).ok()
     }
 
-    /// [`Self::query_embedding`] for a caller that already holds the connection lock (taking it
-    /// again would deadlock).
-    pub(crate) fn query_embedding_on(&self, conn: &Connection, text: &str) -> Option<Vec<f32>> {
-        let embedder = self.embedder.as_deref()?;
-        if !shogun_memory::embedding_space::matches(conn, embedder.model_id()).unwrap_or(false) {
-            return None;
-        }
-        embedder.embed_query(text).ok()
-    }
-
     /// Embed up to `limit` canonical events, then up to `limit` clean distilled documents, that
     /// lack vectors; 0 means nothing was left to do or the model failed. The store is free while
     /// the model runs, so a long backlog never holds up a search or a write.

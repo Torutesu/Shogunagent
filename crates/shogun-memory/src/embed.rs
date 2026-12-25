@@ -106,15 +106,10 @@ pub const DEFAULT_MAX_L2_DISTANCE: f32 = 1.0;
 /// - At the e5 value (1.0, cosine ≥ 0.5) every unanswerable question of the memory-bench
 ///   abstention suite got a vector neighbour back as evidence (false evidence 1.000, 600 events,
 ///   seed 42): nomic places unrelated text of the same domain at cosine 0.5–0.7 to a query.
-/// - The real model cannot be downloaded in CI, so this value was not measured against it here.
-///   It sits above that band, where nomic's own retrieval pairs (a query and the passage that
-///   answers it) usually land; a paraphrase it drops is still found by the lexical lanes, while a
-///   wrong neighbour returned as evidence is the failure the abstention suite exists to catch.
-/// - Recalibrate on the owner's machine with the fetched model and keep the largest cutoff at
-///   which `abstention_false_evidence` stays 0.000 while temporal recall@1 and multi-session
-///   coverage@5 hold: `memory-bench harness --embedder nomic-embed-text-v1.5 --seeds 3 --events
-///   20000 --out /tmp/nomic.json` (build with `--features embed-local`, `SHOGUN_MODELS_DIR` and
-///   `ORT_DYLIB_PATH` set), once per candidate value (`docs/benchmarks/README.md`).
+/// - Measured with the real model on 2026-12-25 (memory-bench, 1,500 events, seeds 42 and 43):
+///   `abstention_false_evidence` is 0.000 at 0.70, 0.24 at 0.75 and 0.41 at 0.80. The price is that
+///   0.70 also drops nearly every paraphrase (0 of 28 in the same day's check), so this model adds
+///   little; `multilingual-e5-small` is the one that helps (`docs/benchmarks/README.md`).
 pub const NOMIC_MAX_L2_DISTANCE: f32 = 0.70;
 
 /// [`TestEmbedder`]'s cutoff (**0.58**, cosine ≥ 0.83), calibrated on the memory-bench abstention
@@ -191,11 +186,10 @@ pub const NOMIC_EMBED_TEXT_V15: ModelSpec = ModelSpec {
 ///   "conservative" costs: a dropped same-language paraphrase is still reachable lexically, while
 ///   a wrong neighbour handed over as evidence is the failure the abstention suites exist to
 ///   catch. The cost falls on cross-lingual questions, which only the vector lane can answer.
-/// - The real model cannot be fetched here (no network to model hubs), so the value is not
-///   measured. Recalibrate on a machine with the model, on the multilingual suite and the
-///   abstention suite together: keep the largest cutoff at which `false_answerable` (every
-///   language) and `abstention_false_evidence` stay 0.000 (`docs/benchmarks/README.md`,
-///   "Multilingual retrieval (E43)").
+/// - Measured with the real model on 2026-12-25: no useful cutoff meets the rule nomic's does (no
+///   evidence at all for an unanswerable question that names a known project): 0.18 at 0.60, 0.26
+///   at 0.63 and 0.29 at 0.66. 0.63 keeps cross-lingual R@5 at 0.944 (0.833 at 0.60), so it stays,
+///   and the model stays a choice, not the default (`docs/benchmarks/README.md`).
 pub const MULTILINGUAL_E5_MAX_L2_DISTANCE: f32 = 0.63;
 
 /// **The multilingual local model (E43): `multilingual-e5-small`**, the fp32 ONNX export in the

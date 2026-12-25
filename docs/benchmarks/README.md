@@ -392,7 +392,7 @@ multilingual model is the shipped answer to it (2 of 3 found with the test embed
 
 ### Calibrating `multilingual-e5-small` on a machine with the model
 
-The owner's run, once the model is pinned and fetched (`docs/embedding-model-setup.md`):
+The run, with the model fetched (`docs/embedding-model-setup.md`):
 
 ```bash
 export SHOGUN_MODELS_DIR=…            # where `shogun models fetch` wrote multilingual-e5-small/
@@ -420,6 +420,33 @@ real-model columns (per-language R@5, MRR, false-answerable, and the cross-lingu
 tables above with the model's space id, and only then consider making it the default for
 non-English principals. Every arm of a comparison uses this one model: never put an e5 number
 next to a nomic or `test` number as if they measured the same system.
+
+### Measured with the real models (2026-12-25)
+
+Linux x86-64, ONNX Runtime 1.22.1, `harness --seeds 2 --events 1500` and `multilingual`. Temporal
+recall@1 and multi-session coverage@5 are 1.000 in every row.
+
+| model | cutoff | abstention false evidence (seeds 42, 43) | cross-lingual R@5 | false-answerable, multilingual |
+|---|---:|---|---:|---:|
+| nomic-embed-text-v1.5 | **0.70** | 0.000, 0.000 | not run | not run |
+| nomic-embed-text-v1.5 | 0.75 | 0.224, 0.252 | not run | not run |
+| nomic-embed-text-v1.5 | 0.80 | 0.432, 0.378 | not run | not run |
+| multilingual-e5-small | 0.60 | 0.196, 0.168 | 0.833 | 0.583 |
+| multilingual-e5-small | **0.63** | 0.280, 0.238 | 0.944 | 0.917 |
+| multilingual-e5-small | 0.66 | 0.308, 0.266 | 0.944 | 1.000 |
+
+By the rule above no measured e5 cutoff qualifies: asked something nobody recorded about a known
+project, it returns the nearest row about that project. So the model stays opt-in.
+
+What a person gets is closer to this check through the running server: 28 questions reworded so that
+they share few or no words with the answer (Japanese, English and across the two), 22 with no answer,
+628 synthetic rows. The set is small and ours; it is not an improvement rate for anyone's data.
+
+| search | reworded questions answered | unanswerable questions with any row |
+|---|---:|---:|
+| words only | 5 of 28 | 5 of 22 |
+| nomic-embed-text-v1.5 at 0.70 | 3 of the first 12, as with words only | 0 of the first 4 |
+| multilingual-e5-small at 0.63 | 15 of 28 | 7 of 22 |
 
 ## What is not in this file yet
 
@@ -474,8 +501,8 @@ evidence, and below it the lane's quality falls linearly to 0 at the cutoff.
 
 | space | cutoff (L2) | cosine | how it was set |
 |---|---:|---:|---|
-| `multilingual-e5-small@384` | **0.63** | ≥ 0.80 | E43: conservative, below e5's compressed score band (was 1.00 before E43); not measured here, see "Multilingual retrieval (E43)" |
-| `nomic-embed-text-v1.5@384` | **0.70** | ≥ 0.755 | conservative, favouring abstention; not measured here (the model cannot be fetched in CI) |
+| `multilingual-e5-small@384` | **0.63** | ≥ 0.80 | E43: conservative, below e5's compressed score band (was 1.00 before E43); measured 2026-12-25, see "Measured with the real models" |
+| `nomic-embed-text-v1.5@384` | **0.70** | ≥ 0.755 | conservative, favouring abstention; measured 2026-12-25, see "Measured with the real models" |
 | `shogun-test/concept-v2@384` (`--embedder test`) | **0.58** | ≥ 0.83 | calibrated below; CI's regression guard |
 | anything else (`unspecified`, the hashing mock) | 1.00 | ≥ 0.50 | default |
 
@@ -514,10 +541,7 @@ done
 Keep the largest cutoff whose `abstention_false_evidence` is 0.000 on every seed while
 `temporal_recall_at_1` and `multi_session_coverage_at_5` hold, and set
 `NOMIC_MAX_L2_DISTANCE` in `crates/shogun-memory/src/embed.rs` to it (the report records
-`vector_cutoff` whenever the flag is set). Until then nomic's 0.70 errs toward abstaining: a
-paraphrase it drops is still reachable by the lexical lanes; a wrong neighbour returned as
-evidence is the failure this suite exists to catch. A hybrid `benchmarks.json` is published only
-after that run.
+`vector_cutoff` whenever the flag is set). Run on 2026-12-25 at a smaller size: 0.70 stands.
 - **Write cost is model spend only.** `write_cost_micro_usd` is `0.0` because ingestion makes no
   model call; it does not price CPU or storage.
 - **Not a certification.** `environment.in_memory` and `environment.profile` say what the run was;

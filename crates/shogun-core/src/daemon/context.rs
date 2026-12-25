@@ -1202,12 +1202,12 @@ impl Db {
         if hits.is_empty() && options.per_source_limit < 100 && within_retrieval_budget(started) {
             options.per_source_limit = 100;
             let retry_query = query_plan.retry_query.as_deref().unwrap_or(query);
-            // The connection is held here: check the space on it, never re-lock (E24).
-            let retry_embedding = self.query_embedding_on(&conn, retry_query);
+            // The vector lane keeps the question as asked. Its cutoff is set for questions: a few bare
+            // terms sit near any short text, and "駐車場 番号" brought back 24 unrelated rows.
             if let Ok(retry) = shogun_memory::search::search_federated(
                 &conn,
                 retry_query,
-                retry_embedding.as_deref(),
+                query_embedding.as_deref(),
                 now,
                 &options,
                 max_hits.saturating_mul(8).max(max_hits).min(100),
