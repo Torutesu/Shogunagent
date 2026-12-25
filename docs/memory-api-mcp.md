@@ -186,6 +186,8 @@ Since 2026-10-14 the app connects the AI apps it finds with `read` access and no
 2. `SHOGUN_MCP_TOOLSETS` in the entry's `env` block (`all` and `full` mean the same; a list such as `core,meeting,mail` adds groups).
 3. Neither: `core`. The generated **Add to ...** entries carry neither, so they list core.
 
+`shogun mcp`, the bridge `shogun connect` sets up, follows the same order; with neither it lists `core,handoff`. The server's own `/mcp` lists every tool.
+
 - `core` (always included): `memory.search` (with `limit`, `from_ms`/`to_ms`, `source_kind`), `memory.get_context`, `memory.get_periods` (stored hour/day/week/month summaries for a window), `memory.get_context_pack`, `memory.get_wrap`, `memory.append_note`, `profile.whoami`, `state.commitments.list`, `state.open_loops.list`, `state.people.list` / `.get`, `state.projects.list` / `.get`, `meeting.list` / `.search` / `.recap.get` / `.transcript.get`, `wiki.evidence`, `actions.execute`, `actions.status`.
 - Other groups: `files` (`memory.fs`: `/memories` as files, the memory tool's operations), `governance` (`approvals.list`, `approvals.get`, `audit.list`, `acl.list`: remote approvals, the audit log and access grants, reads only), `import`, `state`, `meeting`, `mail`, `visual_recall`, `voice`, `skills`, `wiki`, `web`, `export`, `translate`, `settings`, `forms`. The full table is in [`docs/specs/mcp-tool-surface.md`](specs/mcp-tool-surface.md) §7.
 - An unknown group id in the env var is ignored with one warning on stderr; in `--toolset` it is an error (the server refuses to start rather than list a different surface).
@@ -343,6 +345,12 @@ The `shogun-api` server (`SHOGUN_API_PORT`, default 7464) also serves the MCP fa
 one JSON-RPC request per `POST`; `GET` and `DELETE` answer 405. `server/discover` returns the
 capabilities, `tools/list` and `resources/list` carry `ttlMs` / `cacheScope` (`private`: the
 answer depends on the bearer), and a read's result carries the same hints under `_meta`.
+
+A client that names `2026-07-28` in `params._meta["io.modelcontextprotocol/protocolVersion"]` (Codex,
+the official libraries in their new mode) gets the shapes that version defines: `resultType:
+"complete"` on every finished call, with a queued approval in `approval` and in the text, and an L2
+form as an `inputRequests` map. Without the field, replies keep the `approval_required` and array
+shapes below, which this project's SDKs read. An unknown version is refused with `-32022`.
 
 `shogun-api --multi` serves `/mcp` too: every request resolves its principal from its own bearer
 through the same resolver REST uses (`TokenPrincipalMap` until `apps/api` issues agent keys),

@@ -26,7 +26,7 @@ fn parses_the_local_verbs_and_refuses_the_rest() {
     assert_eq!(parse(&args("demo")).unwrap(), Verb::Demo);
     assert_eq!(parse(&args("connect codex")).unwrap(), Verb::Connect { client: "codex", print: false, auto: false });
     assert_eq!(parse(&args("connect cursor --print")).unwrap(), Verb::Connect { client: "cursor", print: true, auto: false });
-    assert_eq!(parse(&args("mcp --client claude-code")).unwrap(), Verb::Mcp { client: "claude-code" });
+    assert_eq!(parse(&args("mcp --client claude-code")).unwrap(), Verb::Mcp { client: "claude-code", tools: listed_by_default() });
     assert!(parse(&args("connect")).unwrap_err().contains("claude-code"));
     assert!(parse(&args("connect emacs")).unwrap_err().contains("unknown client"));
     assert_eq!(parse(&args("connect claude-code --auto")).unwrap(), Verb::Connect { client: "claude-code", print: false, auto: true });
@@ -56,6 +56,23 @@ fn access_names_one_client_and_what_it_may_read() {
     assert!(lines.contains(&"cursor          reads what it saved, and what codex saved".to_string()), "{lines:?}");
     assert!(lines.contains(&"codex           reads only what it saved".to_string()), "{lines:?}");
     assert!(lines.contains(&"claude-code     reads everything".to_string()), "{lines:?}");
+}
+
+#[test]
+fn the_search_model_s_settings_outlive_the_shell_that_set_them() {
+    let dir = Dir::new("search-settings");
+    let store = dir.store();
+    store.initialize().unwrap();
+    let start = |given: &[(&str, &str)]| {
+        store.search_settings(|name| given.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_string())).unwrap()
+    };
+    let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert!(start(&[]).is_empty());
+    assert_eq!(start(&[("ORT_DYLIB_PATH", "/a/lib.so")]), [pair("ORT_DYLIB_PATH", "/a/lib.so")]);
+    assert_eq!(start(&[]), [pair("ORT_DYLIB_PATH", "/a/lib.so")]);
+    assert_eq!(start(&[("SHOGUN_EMBED_MODEL", "m")]).len(), 2);
+    assert_eq!(start(&[("ORT_DYLIB_PATH", "")]), [pair("SHOGUN_EMBED_MODEL", "m")]);
+    assert_eq!(start(&[]), [pair("SHOGUN_EMBED_MODEL", "m")]);
 }
 
 #[test]
@@ -142,4 +159,22 @@ fn the_bridge_names_the_method_and_tool_and_answers_every_request() {
     assert!(refused.unwrap()["error"]["message"].as_str().unwrap().contains("HTTP 401"));
     assert_eq!(forward("nope", |_, _, _| ok("")).unwrap()["error"]["code"], -32700);
     assert_eq!(forward("[1]", |_, _, _| ok("")).unwrap()["error"]["code"], -32600);
+}
+
+#[test]
+fn the_bridge_lists_the_core_tools_unless_told_otherwise() {
+    let verb = |words: &[&str]| parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    let Ok(Verb::Mcp { client: "codex", tools }) = verb(&["mcp", "--client", "codex"]) else { panic!("mcp --client codex") };
+    let mut reply = json!({ "id": 1, "result": { "ttlMs": 1, "tools": [
+        { "name": "memory.recall" }, { "name": "handoff.create" }, { "name": "audit.list" }, { "name": "no.such.tool" }] } });
+    keep_listed(&mut reply, &tools);
+    assert_eq!(reply["result"], json!({ "ttlMs": 1, "tools": [{ "name": "memory.recall" }, { "name": "handoff.create" }] }));
+    let mut called = json!({ "id": 2, "result": { "content": [] } });
+    keep_listed(&mut called, &tools);
+    assert_eq!(called, json!({ "id": 2, "result": { "content": [] } }));
+    let Ok(Verb::Mcp { tools, .. }) = verb(&["mcp", "--toolset", "full", "--client", "cursor"]) else { panic!("full") };
+    assert!(tools.is_all());
+    for wrong in [&["mcp", "--toolset", "everything"][..], &["mcp", "--toolset"], &["mcp", "--toolset", ""], &["mcp", "codex"]] {
+        assert!(verb(wrong).is_err(), "{wrong:?}");
+    }
 }

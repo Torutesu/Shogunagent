@@ -76,6 +76,17 @@ pub fn negotiate_protocol_version(params: Option<&Value>) -> &'static str {
 /// read carries cache hints.
 pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 
+/// Where a 2026-07-28 request names its protocol version (`params._meta`).
+const PROTOCOL_VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
+
+/// The specification's error for a version this server does not serve; `data.supported` lists them.
+pub const UNSUPPORTED_PROTOCOL_VERSION_CODE: i64 = -32022;
+
+/// Every version a request may name, newest first.
+fn served_versions() -> impl Iterator<Item = &'static str> {
+    std::iter::once(STATELESS_PROTOCOL_VERSION).chain(SUPPORTED_PROTOCOL_VERSIONS)
+}
+
 /// How long a client may cache `tools/list` / `resources/list` (`ttlMs`): the table changes
 /// only with a release, but a token's scope or a connection's sources can change under it.
 pub const LIST_TTL_MS: u64 = 300_000;
@@ -533,8 +544,32 @@ impl<B: MemoryBackend> McpServer<B> {
         }
     }
 
-    /// One JSON-RPC message (a line, or a member of a batch).
+    /// One JSON-RPC message (a line, or a member of a batch). A 2026-07-28 client names its
+    /// protocol version in every request's `_meta`: an unknown one is refused with the versions
+    /// served, and every result it gets says it is `complete`. Without the field, replies keep
+    /// the shape older clients know.
     fn handle_message(&self, req: &Value) -> Option<String> {
+        let Some(version) = req.pointer("/params/_meta").and_then(|meta| meta.get(PROTOCOL_VERSION_META)) else {
+            return self.answer(req);
+        };
+        if !served_versions().any(|served| version.as_str() == Some(served)) {
+            let data = json!({ "requested": version, "supported": served_versions().collect::<Vec<_>>() });
+            return req.get("id").map(|id| {
+                error_with_data(id.clone(), UNSUPPORTED_PROTOCOL_VERSION_CODE, "Unsupported protocol version", Some(data))
+            });
+        }
+        let reply = self.answer(req)?;
+        let Ok(mut value) = serde_json::from_str::<Value>(&reply) else { return Some(reply) };
+        match value.get_mut("result").and_then(Value::as_object_mut) {
+            Some(result) => {
+                crate::mrtr::as_specified(result);
+                Some(value.to_string())
+            }
+            None => Some(reply),
+        }
+    }
+
+    fn answer(&self, req: &Value) -> Option<String> {
         // A scalar, an array inside a batch, or an object with an id but no method is not a
         // request; answering it keeps a client from waiting forever (issue #779).
         if !req.is_object() {
@@ -590,9 +625,14 @@ impl<B: MemoryBackend> McpServer<B> {
     }
 
     /// `server/discover` (2026-07-28, E4-T1): what `initialize` used to answer, without a
-    /// handshake or a session. Any request may follow on any instance.
+    /// handshake or a session. Any request may follow on any instance. `supportedVersions`,
+    /// `resultType` and the server's name in `_meta` are the specification's fields; without
+    /// them Codex takes the reply for an `initialize` result and gives the server up.
     fn discover(&self) -> Value {
         json!({
+            "resultType": "complete",
+            "supportedVersions": served_versions().collect::<Vec<_>>(),
+            "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "shogun-memory", "version": env!("CARGO_PKG_VERSION") } },
             "protocolVersion": STATELESS_PROTOCOL_VERSION,
             "capabilities": { "tools": {}, "resources": {} },
             "serverInfo": { "name": "shogun-memory", "version": env!("CARGO_PKG_VERSION") },
@@ -2186,10 +2226,11 @@ fn routing_guide() -> String {
 }
 
 #[cfg(not(feature = "desktop"))]
-const SERVER_ROUTING_GUIDE: &str = "ShogunAgent is a local-first state layer shared by AI agents: source events, people, projects, commitments and open loops, with provenance and permission checks. It is a server, not a Mac screen or meeting recorder. If no relevant source exists, say so; do not guess.
+const SERVER_ROUTING_GUIDE: &str = "ShogunAgent is a local-first state layer shared by AI agents: source events, people, projects, commitments and open loops, with provenance and permission checks. Check it before work that may build on earlier work, and when the user refers to their own past, a person, a project or what another agent did. It is a server, not a Mac screen or meeting recorder. If no relevant source exists, say so; do not guess.
 
 Routing:
 - Before acting: memory.recall (query, budget_tokens). At a checkpoint: memory.ingest (events/turns, actor, idempotency_key).
+- In a recall, a revision gives the value that replaced an older one: use it. On a conflict, ask the user.
 - Find evidence: memory.search, then memory.get_events. Entity context: memory.get_context_pack, state.people.get, state.projects.get, wiki.evidence.
 - Track work: state.commitments.list and state.open_loops.list.
 - Transfer context: handoff.create, then handoff.accept into the receiving agent's scratch namespace. A handoff grants no new authority.
@@ -4553,6 +4594,32 @@ mod tests {
             let v = call(&s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"actions.status","arguments":{"approval_id":1}}}"#);
             assert_eq!(v["error"]["code"], -32003);
         }
+    }
+
+    /// The first message Codex 0.180 sends, and what the official client libraries need back.
+    #[test]
+    fn a_client_that_starts_with_discover_gets_the_specified_result() {
+        let discover = |version: &str| {
+            let line = json!({ "jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": { "_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientInfo": { "name": "codex-mcp-client", "version": "0.180.0" },
+                "io.modelcontextprotocol/clientCapabilities": {} } } });
+            call(&server(), &line.to_string())
+        };
+        let ok = &discover("2026-07-28")["result"];
+        assert_eq!(ok["resultType"], "complete");
+        assert_eq!(ok["supportedVersions"][0], "2026-07-28");
+        assert_eq!(ok["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "shogun-memory");
+        assert!(ok["ttlMs"].is_u64() && ok["cacheScope"] == "private" && ok["capabilities"]["tools"].is_object());
+
+        let refused = &discover("2099-01-01")["error"];
+        assert_eq!((refused["code"].as_i64(), refused["data"]["requested"].as_str()), (Some(-32022), Some("2099-01-01")));
+        assert_eq!(refused["data"]["supported"], ok["supportedVersions"]);
+
+        let list = |params: Value| call(&server(), &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params }).to_string());
+        let new = list(json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }));
+        assert_eq!(new["result"]["resultType"], "complete");
+        assert!(list(json!({}))["result"].get("resultType").is_none(), "older clients get what they always got");
     }
 
     #[test]

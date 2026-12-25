@@ -545,6 +545,13 @@ impl Clone for Db {
     }
 }
 
+/// Rows and characters one model run embeds. A search waits for the run in progress (the model
+/// answers one caller at a time), and a run costs by its text, so both are kept small.
+const EMBED_AT_ONCE: usize = 8;
+const EMBED_CHARS_AT_ONCE: usize = 600;
+/// Rows refused in a row before the model counts as broken for this pass.
+const EMBED_REFUSALS: usize = 8;
+
 impl Db {
     /// Wrap an already-open, migrated connection.
     pub fn new(conn: Connection, clock: Clock) -> Self {
@@ -1238,33 +1245,76 @@ impl Db {
         embedder.embed_query(text).ok()
     }
 
-    /// [`Self::query_embedding`] for a caller that already holds the connection lock (taking it
-    /// again would deadlock).
-    pub(crate) fn query_embedding_on(&self, conn: &Connection, text: &str) -> Option<Vec<f32>> {
-        let embedder = self.embedder.as_deref()?;
-        if !shogun_memory::embedding_space::matches(conn, embedder.model_id()).unwrap_or(false) {
-            return None;
-        }
-        embedder.embed_query(text).ok()
-    }
-
-    /// Embed canonical events and clean distilled memory that lack vectors. Both stay off the
-    /// write path, so a slow model never delays capture or state persistence.
+    /// Embed up to `limit` canonical events, then up to `limit` clean distilled documents, that
+    /// lack vectors; returns how many were stored. The store is free while the model runs, so a
+    /// long backlog never holds up a search or a write.
     pub fn embed_pending(&self, limit: usize) -> usize {
+        use shogun_memory::{document_vector, embed_job};
         let Some(e) = self.embedder.as_deref() else {
             return 0;
         };
-        let events = self
-            .with_conn_mut("embed.pending", |conn| {
-                shogun_memory::embed_job::embed_all_pending(conn, e, limit)
-            })
-            .unwrap_or(0);
-        let documents = self
-            .with_conn_mut("embed.documents", |conn| {
-                shogun_memory::document_vector::embed_all_pending(conn, e, limit, self.now_ms())
-            })
-            .unwrap_or(0);
-        events.saturating_add(documents)
+        let events = self.with_conn_mut("embed.pending", |conn| embed_job::take(conn, e, limit)).unwrap_or_default();
+        let done = self.embed_rows(e, events, |(_, content)| content, |conn, rows, vectors| {
+            embed_job::store(conn, e, rows, vectors)
+        });
+        let mut documents = 0;
+        while documents < limit {
+            let now_ms = self.now_ms();
+            // One read hands out at most 100.
+            let rows = self
+                .with_conn_mut("embed.documents", |conn| document_vector::take(conn, e, limit - documents, now_ms))
+                .unwrap_or_default();
+            let stored = self.embed_rows(e, rows, |row| &row.passage, |conn, rows, vectors| {
+                document_vector::store(conn, e, rows, vectors, now_ms)
+            });
+            if stored == 0 {
+                break;
+            }
+            documents += stored;
+        }
+        done + documents
+    }
+
+    /// Embed and store `rows` in short runs. A run the model refuses is tried again row by row, so
+    /// one bad row does not keep the others out; a model that refuses several in a row is broken.
+    fn embed_rows<T>(
+        &self,
+        e: &dyn shogun_memory::embed::Embedder,
+        mut rows: Vec<T>,
+        text: impl Fn(&T) -> &String,
+        store: impl Fn(&mut Connection, &[T], &[Vec<f32>]) -> Result<usize, rusqlite::Error>,
+    ) -> usize {
+        let (mut stored, mut refused) = (0, 0);
+        let mut single = 0;
+        while !rows.is_empty() && refused < EMBED_REFUSALS {
+            let mut chars = 0;
+            let fits = rows.iter().take(EMBED_AT_ONCE).take_while(|row| {
+                chars += text(row).chars().count();
+                chars <= EMBED_CHARS_AT_ONCE
+            });
+            let size = if single > 0 { 1 } else { fits.count().max(1) };
+            let texts: Vec<&str> = rows[..size].iter().map(|row| text(row).as_str()).collect();
+            match shogun_memory::embed_job::vectors(e, &texts) {
+                Ok(vectors) => {
+                    let Ok(n) = self.with_conn_mut("embed.store", |conn| store(conn, &rows[..size], &vectors)) else {
+                        break;
+                    };
+                    stored += n;
+                    refused = 0;
+                }
+                Err(_) if size > 1 => {
+                    single = size;
+                    continue;
+                }
+                Err(_) => {
+                    self.note_fault("embed.pending", MemoryFault::Query, "embed_model");
+                    refused += 1;
+                }
+            }
+            single = single.saturating_sub(1);
+            rows.drain(..size);
+        }
+        stored
     }
 
     /// Open the on-disk database (runs migrations) and wrap it.

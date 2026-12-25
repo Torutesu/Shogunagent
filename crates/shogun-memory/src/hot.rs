@@ -247,6 +247,9 @@ pub struct HotLayer {
     bounds: HotBounds,
     buf: Box<[Option<Box<HotEvent>>]>,
     len: usize,
+    /// Heap bytes of the held events' strings, kept as events come and go: a sum over the layer
+    /// per change makes loading a busy day quadratic.
+    text_bytes: usize,
     bytes: usize,
     staging_bytes: usize,
     peak_bytes: usize,
@@ -270,6 +273,7 @@ impl HotLayer {
             bounds,
             buf: slots,
             len: 0,
+            text_bytes: 0,
             bytes: 0,
             staging_bytes,
             peak_bytes: staging_bytes,
@@ -329,6 +333,14 @@ impl HotLayer {
             return false;
         }
         self.remove(event.id);
+        self.insert_new(event, now)
+    }
+
+    /// [`Self::reconcile`] for an event the layer cannot already hold.
+    fn insert_new(&mut self, event: HotEvent, now: i64) -> bool {
+        if !event.is_bounded() || event.source_truncated || event.kind_truncated {
+            return false;
+        }
         self.evict_older_than(now);
         let cutoff = now.saturating_sub(self.bounds.window_ms.max(0));
         if event.last_seen_at < cutoff { return false; }
@@ -517,6 +529,7 @@ impl HotLayer {
             *slot = None;
         }
         self.len = 0;
+        self.text_bytes = 0;
         self.fold = None;
         self.generation = self.generation.wrapping_add(1);
         self.recount_bytes();
@@ -539,7 +552,8 @@ impl HotLayer {
             if should_stop() {
                 return false;
             }
-            self.reconcile(event, now);
+            // The layer was just cleared and the query names each row once.
+            self.insert_new(event, now);
             true
         })?;
         if !complete {
@@ -551,7 +565,7 @@ impl HotLayer {
     fn recount_bytes(&mut self) {
         self.bytes = self.buf.len().saturating_mul(size_of::<Option<Box<HotEvent>>>())
             .saturating_add(self.len.saturating_mul(size_of::<HotEvent>()))
-            .saturating_add(self.events().map(HotEvent::approx_bytes).sum::<usize>())
+            .saturating_add(self.text_bytes)
             .saturating_add(self.fold.map_or(0, |_| size_of::<HotFold>()));
         self.update_peak();
     }
@@ -597,23 +611,21 @@ impl HotLayer {
     }
 
     fn insert_boxed(&mut self, index: usize, event: Box<HotEvent>) {
-        for slot in (index..self.len).rev() {
-            self.buf[slot + 1] = self.buf[slot].take();
-        }
+        self.text_bytes = self.text_bytes.saturating_add(event.approx_bytes());
+        self.buf[index..=self.len].rotate_right(1);
         self.buf[index] = Some(event);
         self.len += 1;
     }
 
     fn remove_at(&mut self, index: usize) -> Option<Box<HotEvent>> {
-        let removed = self.buf.get_mut(index)?.take();
-        for slot in index..self.len.saturating_sub(1) {
-            self.buf[slot] = self.buf[slot + 1].take();
+        if index >= self.len {
+            return None;
         }
-        if self.len > 0 {
-            self.len -= 1;
-            self.buf[self.len] = None;
-        }
-        removed
+        let removed = self.buf[index].take()?;
+        self.buf[index..self.len].rotate_left(1);
+        self.len -= 1;
+        self.text_bytes = self.text_bytes.saturating_sub(removed.approx_bytes());
+        Some(removed)
     }
 
     fn pop_front(&mut self) -> Option<Box<HotEvent>> {
@@ -719,6 +731,30 @@ mod tests {
         h.push(ev(1, 0, "oversized for a zero budget"));
         assert_eq!(h.byte_size(), 0);
         assert!(h.recent(0, 1).is_empty());
+    }
+
+    #[test]
+    fn the_running_byte_count_equals_a_recount_through_every_change() {
+        let bounds = HotBounds { window_ms: 60, max_bytes: TEST_STAGING_BYTES + 2_500 };
+        let mut h = HotLayer::new(bounds);
+        let held = |h: &HotLayer| h.events().map(HotEvent::approx_bytes).sum::<usize>();
+        for step in 0..400i64 {
+            let id = (step * 7) % 23;
+            match step % 9 {
+                3 => { h.remove(id); }
+                7 => { h.evict_older_than(step - 20); }
+                8 if step % 5 == 0 => { h.remove_since(step - 3); }
+                _ => { h.reconcile(ev(id, step - (step % 4), &"x".repeat((step % 60) as usize)), step); }
+            }
+            assert_eq!(h.text_bytes, held(&h), "step {step}");
+            assert_eq!(h.events().count(), h.len(), "no gap in the slots at step {step}");
+            assert!(h.byte_size() <= bounds.max_bytes);
+            let order = h.events().map(|e| (e.last_seen_at, e.id)).collect::<Vec<_>>();
+            assert!(order.is_sorted(), "step {step}");
+        }
+        assert!(h.folded_count() > 0, "the budget must have been reached");
+        h.clear();
+        assert_eq!((h.text_bytes, h.len()), (0, 0));
     }
 
     #[test]

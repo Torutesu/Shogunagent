@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::daemon::{Clock, DaemonDb, Db};
@@ -150,6 +150,9 @@ pub struct PrincipalStore {
     /// `connections.list` / `connections.disconnect` from it and queues provider change notices
     /// for the read-sync. `None` outside the hosted sidecar.
     connectors: Option<Arc<dyn shogun_mcp::connector_vault::ConnectorVault>>,
+    /// A purge was answered [`TenancyError::Busy`]: background work leaves the store alone once,
+    /// so that the retry finds it free.
+    purge_waits: AtomicBool,
 }
 
 impl PrincipalStore {
@@ -166,7 +169,13 @@ impl PrincipalStore {
             live: Arc::new(AtomicUsize::new(0)),
             embedder: None,
             connectors: None,
+            purge_waits: AtomicBool::new(false),
         }
+    }
+
+    /// Whether a purge was refused since the last call.
+    pub(super) fn take_purge_waits(&self) -> bool {
+        self.purge_waits.swap(false, Ordering::AcqRel)
     }
 
     /// Attach the hosted connector vault to every principal this store opens from now on (E50).
@@ -323,6 +332,7 @@ impl PrincipalStore {
         if let Some(handle) = lru.open.get(principal) {
             // One reference is the LRU's own; one `DbBackend` reference is the handle's own.
             if Arc::strong_count(handle) > 1 || Arc::strong_count(&handle.backend) > 1 {
+                self.purge_waits.store(true, Ordering::Release);
                 return Err(TenancyError::Busy);
             }
         }

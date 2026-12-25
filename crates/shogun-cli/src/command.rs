@@ -975,7 +975,8 @@ LOCAL SERVER (your own encrypted store in ~/.shogunagent; no account, no model c
     access [<client> own|all|<client>,…]
                               Show or set whose records a client reads: only its own, everything,
                               or its own and those of the clients named
-    mcp [--client <name>]     The stdio MCP server a connected client runs
+    mcp [--client <name>] [--toolset core|full|<groups>]
+                              The stdio MCP server a connected client runs
 
 COMMANDS:
     search <query> [--depth warm|auto|all] [--from-ms N --to-ms N] [--source-kind KIND]

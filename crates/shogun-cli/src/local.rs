@@ -14,6 +14,7 @@
 //! **After an update** the running server is replaced: `build` says which file it was started from,
 //! and the same path with another size or time is a new version.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -23,6 +24,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+use shogun_mcp::memory_api::Tool;
+use shogun_mcp::toolsets::Toolsets;
 
 use crate::http;
 
@@ -53,7 +57,7 @@ pub fn run(args: &[String]) -> ExitCode {
             Verb::Connect { client, print, auto } => connect(client, print, auto),
             Verb::Disconnect { client } => disconnect(client),
             Verb::Access(change) => access(change),
-            Verb::Mcp { client } => mcp(client),
+            Verb::Mcp { client, tools } => mcp(client, &tools),
             // A hook never fails the turn it runs in: whatever goes wrong, the prompt goes on.
             Verb::Hook => {
                 crate::hook::run();
@@ -83,7 +87,7 @@ enum Verb {
     Disconnect { client: &'static str },
     /// `None` lists what each client may read; writers `None` lifts the client's limit.
     Access(Option<(&'static str, Option<Vec<&'static str>>)>),
-    Mcp { client: &'static str },
+    Mcp { client: &'static str, tools: Toolsets },
     Hook,
 }
 
@@ -98,6 +102,16 @@ fn known(name: &str, among: &'static [&'static str]) -> Outcome<&'static str> {
         .copied()
         .find(|client| *client == name)
         .ok_or_else(|| format!("unknown client `{name}` (expected {})", among.join(", ")))
+}
+
+/// What a client lists unless its entry says otherwise: the core set and the hand-offs the
+/// handshake's guide names. A client sends every listed definition with every model request
+/// (Codex: 45 KB for all of them); the others stay callable by name.
+fn listed_by_default() -> Toolsets {
+    match std::env::var_os(shogun_mcp::toolsets::ENV_VAR) {
+        Some(_) => Toolsets::from_env(),
+        None => Toolsets::parse(Some("core,handoff")).0,
+    }
 }
 
 fn parse(args: &[String]) -> Outcome<Verb> {
@@ -132,8 +146,22 @@ fn parse(args: &[String]) -> Outcome<Verb> {
         ["access", ..] => Err("expected `shogun access`, or `shogun access <client> own | all | <client>,<client>`".into()),
         // Never a usage error: exit 2 from a hook would block the user's prompt.
         ["hook", ..] => Ok(Verb::Hook),
-        ["mcp"] => Ok(Verb::Mcp { client: "other" }),
-        ["mcp", "--client", name] => Ok(Verb::Mcp { client: known(name, CLIENTS)? }),
+        ["mcp", flags @ ..] => {
+            let (mut client, mut tools) = ("other", None);
+            for flag in flags.chunks(2) {
+                match flag {
+                    ["--client", name] => client = known(name, CLIENTS)?,
+                    ["--toolset", list] => match Toolsets::parse(Some(list)) {
+                        (_, unknown) if unknown > 0 || list.trim().is_empty() => {
+                            return Err(format!("--toolset must be core, full or group ids ({})", shogun_mcp::toolsets::known_ids()))
+                        }
+                        (chosen, _) => tools = Some(chosen),
+                    },
+                    _ => return Err("expected `shogun mcp [--client <name>] [--toolset core|full|<groups>]`".into()),
+                }
+            }
+            Ok(Verb::Mcp { client, tools: tools.unwrap_or_else(listed_by_default) })
+        }
         [verb, ..] => Err(format!("unexpected arguments after `{verb}` (see `shogun help`)")),
         [] => Err("missing command".into()),
     }
@@ -160,6 +188,8 @@ pub(crate) struct Store {
     /// When whoever waits for this gives up (the hook, which holds up the user's prompt).
     until: Option<Instant>,
 }
+
+const SEARCH_SETTINGS: [&str; 3] = ["ORT_DYLIB_PATH", "SHOGUN_EMBED_MODEL", "SHOGUN_MODELS_DIR"];
 
 impl Store {
     pub(crate) fn home() -> Outcome<Self> {
@@ -208,6 +238,28 @@ impl Store {
             self.secret(&name)?;
         }
         Ok(())
+    }
+
+    /// Where the search model and its runtime are, for a server an agent starts: it does not have
+    /// the variables of the shell that set them. The last values given are kept with the store; an
+    /// empty value forgets one.
+    fn search_settings(&self, given: impl Fn(&str) -> Option<String>) -> Outcome<Vec<(String, String)>> {
+        let path = self.path("search.json");
+        let kept: BTreeMap<String, String> =
+            std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let mut now = kept.clone();
+        now.retain(|name, _| SEARCH_SETTINGS.contains(&name.as_str()));
+        for name in SEARCH_SETTINGS {
+            match given(name) {
+                Some(value) if value.trim().is_empty() => drop(now.remove(name)),
+                Some(value) => drop(now.insert(name.to_string(), value)),
+                None => {}
+            }
+        }
+        if now != kept {
+            write_private(&path, &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
+        }
+        Ok(now.into_iter().collect())
     }
 
     fn secret(&self, name: &str) -> Outcome<String> {
@@ -331,6 +383,7 @@ impl Store {
             .env("SHOGUN_PRINCIPAL_TOKENS", tokens.join(","))
             .env("SHOGUN_ADMIN_TOKEN", self.secret(ADMIN_TOKEN)?)
             .env("SHOGUN_DB_KEY_LOCAL", self.secret("db.key")?)
+            .envs(self.search_settings(|name| std::env::var(name).ok())?)
             .stdin(Stdio::from(lock))
             .stdout(log)
             .stderr(log_too);
@@ -856,9 +909,16 @@ fn forward(line: &str, mut send: impl FnMut(&str, Option<&str>, &str) -> Outcome
     })
 }
 
+/// Leave only the tools of `tools` in a `tools/list` reply; any other reply is untouched.
+fn keep_listed(reply: &mut Value, tools: &Toolsets) {
+    if let Some(Value::Array(listed)) = reply.pointer_mut("/result/tools") {
+        listed.retain(|tool| tool["name"].as_str().and_then(Tool::from_wire).is_some_and(|tool| tools.lists(tool)));
+    }
+}
+
 /// The stdio MCP server a client runs: every message goes to the local server under the client's
 /// own token. The server is started when it is not running, so a client works after a reboot.
-fn mcp(client: &str) -> Outcome<()> {
+fn mcp(client: &str, tools: &Toolsets) -> Outcome<()> {
     let store = Store::home()?;
     store.ensure_running()?;
     let mut input = std::io::stdin().lock();
@@ -882,7 +942,8 @@ fn mcp(client: &str) -> Outcome<()> {
             http::request_with(port, "POST", "/mcp", Some(&token), Some(body), &headers)
                 .map_err(|e| format!("Cannot reach the local ShogunAgent server ({}).", e.kind()))
         });
-        if let Some(reply) = reply {
+        if let Some(mut reply) = reply {
+            keep_listed(&mut reply, tools);
             if writeln!(output, "{reply}").and_then(|()| output.flush()).is_err() {
                 return Ok(()); // The client is gone.
             }

@@ -23,14 +23,16 @@ pub enum EmbedJobError {
 /// Event ids (with their content) that need embedding in the active space, oldest first, capped
 /// at `limit`: no Warm vector yet, or one written by another model (or before V102, with no model
 /// recorded) — the re-embed half of a model switch. Events archived to Cold are left there.
+///
+/// A server asks this every minute with the store locked, so it reads `vector_models` alone: every
+/// write and removal of a vector keeps that row in step, and a lookup in the vector table per
+/// event took a second on 100,000 events.
 pub fn pending(conn: &Connection, limit: usize) -> Result<Vec<(i64, String)>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT e.id, e.content
            FROM event_log e
-           LEFT JOIN event_vec v ON v.rowid = e.id
            LEFT JOIN vector_models m ON m.vec_table = 'event_vec' AND m.row_id = e.id
-          WHERE (v.rowid IS NULL
-                 OR m.model_id IS NULL
+          WHERE (m.model_id IS NULL
                  OR m.model_id IS NOT (SELECT model_id FROM embedding_space WHERE id = 1))
             AND NOT EXISTS (SELECT 1 FROM cold_embeddings c WHERE c.event_id = e.id)
           ORDER BY e.id ASC
@@ -46,34 +48,67 @@ pub fn pending(conn: &Connection, limit: usize) -> Result<Vec<(i64, String)>, ru
 /// Zero means nothing was pending. The vectors are written in a single transaction so a batch
 /// is all-or-nothing.
 ///
-/// The embedder's model becomes the store's active space first ([`crate::embedding_space`]): from
-/// then on search reads only its rows, and rows another model wrote are pending until re-embedded
-/// here. A vector of the wrong length is refused rather than stored.
+/// This holds `conn` while the model runs. A server that also answers searches calls [`take`],
+/// [`vectors`] and [`store`] itself, so that the connection is free in between.
 pub fn embed_batch(
     conn: &mut Connection,
     embedder: &dyn Embedder,
     batch: usize,
 ) -> Result<usize, EmbedJobError> {
+    let rows = take(conn, embedder, batch)?;
+    let texts: Vec<&str> = rows.iter().map(|(_, content)| content.as_str()).collect();
+    let vectors = vectors(embedder, &texts)?;
+    Ok(store(conn, embedder, &rows, &vectors)?)
+}
+
+/// Up to `limit` pending events. The embedder's model becomes the store's active space first
+/// ([`crate::embedding_space`]): from then on search reads only its rows, and rows another model
+/// wrote are pending until re-embedded.
+pub fn take(conn: &Connection, embedder: &dyn Embedder, limit: usize) -> Result<Vec<(i64, String)>, EmbedJobError> {
     crate::embedding_space::activate(conn, embedder.model_id(), embedder.dim(), now_ms())?;
-    let pending = pending(conn, batch)?;
-    if pending.is_empty() {
-        return Ok(0);
+    Ok(pending(conn, limit)?)
+}
+
+/// One vector per text. A missing vector or one of the wrong length is refused.
+pub fn vectors(embedder: &dyn Embedder, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
     }
-    let texts: Vec<&str> = pending.iter().map(|(_, c)| c.as_str()).collect();
-    let vectors = embedder.embed_passages(&texts)?;
-    if vectors.len() != pending.len() {
-        return Err(EmbedError::Inference("passage count mismatch".to_owned()).into());
+    let vectors = embedder.embed_passages(texts)?;
+    if vectors.len() != texts.len() {
+        return Err(EmbedError::Inference("passage count mismatch".to_owned()));
     }
     if let Some(bad) = vectors.iter().find(|v| v.len() != embedder.dim()) {
-        return Err(EmbedError::Dim { expected: embedder.dim(), got: bad.len() }.into());
+        return Err(EmbedError::Dim { expected: embedder.dim(), got: bad.len() });
     }
+    Ok(vectors)
+}
 
+/// Store the vectors of `rows` in one transaction. An event that was deleted or rewritten while
+/// the model ran gets none: a vector of forgotten text must not outlive it. Returns how many were
+/// stored.
+pub fn store(
+    conn: &mut Connection,
+    embedder: &dyn Embedder,
+    rows: &[(i64, String)],
+    vectors: &[Vec<f32>],
+) -> Result<usize, rusqlite::Error> {
     let tx = conn.transaction()?;
-    for ((id, _), vec) in pending.iter().zip(vectors.iter()) {
-        crate::vector::upsert_in(&tx, *id, embedder.model_id(), vec)?;
+    let mut stored = 0;
+    for ((id, content), vector) in rows.iter().zip(vectors) {
+        let unchanged: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM event_log WHERE id = ?1 AND content = ?2)
+                AND NOT EXISTS(SELECT 1 FROM cold_embeddings WHERE event_id = ?1)",
+            params![id, content],
+            |row| row.get(0),
+        )?;
+        if unchanged {
+            crate::vector::upsert_in(&tx, *id, embedder.model_id(), vector)?;
+            stored += 1;
+        }
     }
     tx.commit()?;
-    Ok(pending.len())
+    Ok(stored)
 }
 
 fn now_ms() -> i64 {
@@ -136,6 +171,17 @@ mod tests {
         let m = MockEmbedder::new(E5_SMALL_DIM);
         embed_batch(&mut conn, &m, 10).unwrap();
         assert!(pending(&conn, 10).unwrap().is_empty(), "all embedded → nothing pending");
+    }
+
+    #[test]
+    fn a_rewritten_event_loses_the_vector_of_its_old_text() {
+        let mut conn = crate::open_in_memory().unwrap();
+        let id = add(&conn, "the old text", "h1");
+        let m = MockEmbedder::new(E5_SMALL_DIM);
+        assert_eq!(embed_batch(&mut conn, &m, 10).unwrap(), 1);
+        crate::event_log::update_content_and_hash(&conn, id, "the new text", "h2").unwrap();
+        assert_eq!(crate::vector::count(&conn).unwrap(), 0);
+        assert_eq!(pending(&conn, 10).unwrap(), vec![(id, "the new text".to_string())]);
     }
 
     #[test]

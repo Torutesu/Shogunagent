@@ -271,6 +271,7 @@ async fn serve_multi(root: std::path::PathBuf) -> std::io::Result<()> {
     let clock = wall_clock();
     let (embedder, line) = shogun_core::embed_models::load_configured();
     eprintln!("{FACE}: {line}");
+    let embeds = embedder.is_some();
     let keys: Arc<dyn shogun_core::tenancy::KeyProvider> = keys;
     // One connector token store (`SHOGUN_TOKEN_STORE_DIR`, else `<root>/.tokens`) for the
     // executor's sends and the operator's purge (E39), which removes a principal's entries with
@@ -318,6 +319,24 @@ async fn serve_multi(root: std::path::PathBuf) -> std::io::Result<()> {
         "shogun-memory-api listening on http://{addr}  (multi-principal root: {}, max open: {max_open})",
         root.display()
     );
+    // One store here is a person's own machine. Open it now: the integrity check reads the whole
+    // file, and the first question after a restart would otherwise wait for it. In the background,
+    // so the server answers its status at once; a store that cannot open reports so when asked.
+    // With a local model, the same thread keeps that store's vectors up to date.
+    let own = store.clone();
+    std::thread::spawn(move || {
+        use shogun_core::tenancy::dream_tick::{embed_only_store, principals_on_disk};
+        if let [only] = principals_on_disk(&own).as_slice() {
+            drop(own.open(only));
+        }
+        if !embeds {
+            return;
+        }
+        loop {
+            while embed_only_store(&own, EMBED_BATCH_OWN) > 0 {}
+            std::thread::sleep(EMBED_EVERY);
+        }
+    });
     let worker = processing_interval.map(|interval| tokio::spawn(
         shogun_core::tenancy::processing_runtime::run(store, credentials, clock, interval, connectors),
     ));
@@ -395,6 +414,8 @@ fn approval_executor(
 
 /// How many backlog rows one embedding pass handles, and how often the pass runs.
 const EMBED_BATCH: usize = 256;
+/// The batch for a person's own store: short, because a purge waits for it.
+const EMBED_BATCH_OWN: usize = 32;
 const EMBED_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Attach the local embedding model when this build has `embed-local` and a fetched model loads

@@ -393,6 +393,8 @@ pub fn update_content_and_hash(
         // The V108 trigger dropped what the old text stated; read the new text.
         let now = conn.query_row("SELECT ts FROM event_log WHERE id = ?1", [event_id], |r| r.get(0))?;
         crate::fact_values::record_event(conn, event_id, body.text.as_ref(), now)?;
+        // The old text's vector would keep answering for it; the embed job makes the new one.
+        crate::vector::delete(conn, event_id)?;
     }
     Ok(n > 0)
 }

@@ -19,7 +19,7 @@ The ShogunAI developer notes this replaces are kept at
 | name (`SHOGUN_EMBED_MODEL`) | space id | licence | languages | dims | pooling | prefixes (query / passage) | cutoff (L2) | pinned |
 |---|---|---|---|---|---|---|---:|---|
 | `nomic-embed-text-v1.5` (default) | `nomic-embed-text-v1.5@384` | Apache-2.0 | English-first | 768 → 384 Matryoshka prefix (layer norm, truncate, L2) | mean | `search_query: ` / `search_document: ` | 0.70 | yes |
-| `multilingual-e5-small` (E43) | `multilingual-e5-small@384` | MIT | ~100, incl. ja, zh, es, de, fr, en | 384 native | mean, L2 | `query: ` / `passage: ` | 0.63 | **no** (see below) |
+| `multilingual-e5-small` (E43) | `multilingual-e5-small@384` | MIT | ~100, incl. ja, zh, es, de, fr, en | 384 native | mean, L2 | `query: ` / `passage: ` | 0.63 | yes |
 
 Both store 384-wide vectors in the existing `float[384]` tables (`event_vec`, V2;
 `search_document_vec`, V23), so neither needs a migration. The full reasoning for each sits on its
@@ -44,9 +44,10 @@ encoder, mean pooling over the attention mask, a `tokenizer.json`), with a permi
   a 384 prefix is not a valid embedding, and a 768 table would need a migration.
 - **nomic-embed-text-v1.5** stays the default: pinned, English-first, Matryoshka.
 
-The default does not change in E43. A principal whose memory is mostly not English opts in with
-`SHOGUN_EMBED_MODEL=multilingual-e5-small`; making it the default waits for the owner's
-calibration run (below).
+The default is nomic, which is strict enough to add almost nothing to word search. To find reworded
+questions, Japanese, or an answer in another language, fetch `multilingual-e5-small`. It also returns
+the nearest row more often when nothing was recorded, so it stays a choice
+(`docs/benchmarks/README.md`, "Measured with the real models").
 
 ## Fetch, verify, list
 
@@ -66,37 +67,23 @@ directories; without it the model does not load and search stays lexical.
 `models list` states per model: `installed` / `not installed` (pinned), `unpinned` /
 `hand-placed` (placeholder pins), `manual` (no files listed).
 
-## Pinning `multilingual-e5-small` (one-time, operator)
+## Pins
 
-The commit and SHA-256s of `intfloat/multilingual-e5-small` could not be read when E43 was written
-(no network to model hubs), so its `ModelSpec` carries placeholders (`UNPINNED`). Until they are
-replaced:
+Both models are pinned to a commit and a SHA-256 per file in `crates/shogun-memory/src/embed.rs`
+(`multilingual-e5-small` since 2026-12-25). To move a pin, download the files at the new commit,
+record `sha256sum` of each, and rebuild. A model whose pins are placeholders (`UNPINNED`) is refused
+by `fetch` and `verify` before any request; its files still load when placed by hand.
 
-- `shogun models fetch --model multilingual-e5-small` **refuses** before creating a directory or
-  sending a request (`not pinned in this build …`), because a placeholder would download whatever
-  the repository serves today;
-- `shogun models verify --model multilingual-e5-small` refuses: there is nothing to verify against;
-- files placed by hand still load (`installed` only checks presence), so a developer can evaluate
-  the model before pinning it.
+## Which model runs, and when vectors appear
 
-To pin it, on a machine with access to Hugging Face:
-
-```bash
-# 1. The commit to pin: the current head of the repository's main branch.
-git ls-remote https://huggingface.co/intfloat/multilingual-e5-small refs/heads/main
-# 2. The two files at exactly that commit, and their hashes.
-REV=<40-hex commit from step 1>
-curl -fL -o model.onnx     "https://huggingface.co/intfloat/multilingual-e5-small/resolve/$REV/onnx/model.onnx"
-curl -fL -o tokenizer.json "https://huggingface.co/intfloat/multilingual-e5-small/resolve/$REV/tokenizer.json"
-sha256sum model.onnx tokenizer.json
-```
-
-3. In `crates/shogun-memory/src/embed.rs`, `MULTILINGUAL_E5_SMALL`: set `revision` to the commit
-   and each file's `sha256` to its hash (lowercase hex). `ModelSpec::is_pinned` then holds, and
-   the test `the_multilingual_model_is_a_complete_spec_that_waits_for_its_pins` must be updated to
-   expect it pinned (it asserts the placeholders on purpose, so the pin is a reviewed change).
-4. Rebuild; `shogun models fetch --model multilingual-e5-small` now downloads and checks both
-   files, and `verify` checks them.
+`SHOGUN_EMBED_MODEL` wins. Without it the default runs if it is installed, else the pinned model that
+is. Restart a running server after fetching. A server with one store on disk (`shogun start`) embeds
+what is stored in the background, oldest first: a new row within a minute, or after the backlog when
+there is one (word search finds it at once). A hosted root with several stores leaves that to the
+tick (`--dream-tick`). The store is not locked while the model runs, but a search waits for the few
+rows the model is reading. `shogun start` remembers `ORT_DYLIB_PATH`, `SHOGUN_EMBED_MODEL` and
+`SHOGUN_MODELS_DIR` in the store folder for a server that an agent starts; set one to an empty value
+to forget it.
 
 ## Switching models: one space per store, re-embedded, never mixed
 
@@ -123,11 +110,10 @@ Tests: `embed_job::switching_to_the_multilingual_model_re_embeds_and_never_mixes
 ## The cutoff and its calibration
 
 `ModelSpec::max_l2_distance` is the largest L2 distance between a query vector and a stored unit
-vector that still counts as a semantic match (`d = sqrt(2 − 2·cos)`). Neither real model's cutoff
-was measured here, because neither model can be fetched in this environment; both are set
-conservatively, favouring abstention. e5's 0.63 (cosine ≥ 0.80) is the strictest: e5's low training
+vector that still counts as a semantic match (`d = sqrt(2 − 2·cos)`). Both are set conservatively,
+favouring abstention, and were measured with the real models on 2026-12-25. e5's 0.63 (cosine ≥ 0.80) is the strictest: e5's low training
 temperature packs even unrelated text into cosine 0.7–1.0, so the 1.0 it carried before E43
 (cosine ≥ 0.5) let nearly every row through.
 
-How to calibrate on a machine with the model is in `docs/benchmarks/README.md`, "Multilingual
+The measurements, and how to repeat them, are in `docs/benchmarks/README.md`, "Multilingual
 retrieval (E43)" (e5) and "The per-model relevance cutoff" (nomic).
