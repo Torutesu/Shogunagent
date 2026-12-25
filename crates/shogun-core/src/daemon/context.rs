@@ -258,6 +258,20 @@ impl CompressBudget {
 /// the 1 s first-token SLO once generation latency is added on top.
 const RETRIEVAL_BUDGET_MS: u64 = 150;
 
+#[cfg(test)]
+thread_local! {
+    /// Set, every search counts as having used the budget up: a large store, without one.
+    pub(super) static RETRIEVAL_BUDGET_SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn within_retrieval_budget(started: std::time::Instant) -> bool {
+    #[cfg(test)]
+    if RETRIEVAL_BUDGET_SPENT.get() {
+        return false;
+    }
+    started.elapsed().as_millis() as u64 <= RETRIEVAL_BUDGET_MS
+}
+
 /// How many learned lessons ride into one context assembly / generation prompt (default
 /// top-k of 5). The token budget in `shogun_fusion::assemble::LESSON_BUDGET_TOKENS`
 /// bounds them again by size.
@@ -1155,33 +1169,14 @@ impl Db {
             }
         };
         let mut hits = rank_context_hits(query, &query_plan.topical_terms, result.hits, max_hits);
-        // The zero-hit retry widens to 100 candidates per source — the most expensive search
-        // this path can run, on exactly the vague questions where the first pass was already
-        // slow. It only runs while the turn is still inside the retrieval budget; past it the
-        // answer goes out ungrounded but on time (SLO-03 is measured from the press).
-        let within_budget = started.elapsed().as_millis() as u64 <= RETRIEVAL_BUDGET_MS;
-        if hits.is_empty() && options.per_source_limit < 100 && within_budget {
-            options.per_source_limit = 100;
-            let retry_query = query_plan.retry_query.as_deref().unwrap_or(query);
-            // The connection is held here: check the space on it, never re-lock (E24).
-            let retry_embedding = self.query_embedding_on(&conn, retry_query);
-            if let Ok(retry) = shogun_memory::search::search_federated(
-                &conn,
-                retry_query,
-                retry_embedding.as_deref(),
-                now,
-                &options,
-                max_hits.saturating_mul(8).max(max_hits).min(100),
-            ) {
-                hits = rank_context_hits(query, &query_plan.topical_terms, retry.hits, max_hits);
-            }
-        }
         // A word like "deadline", "project" or "week" puts that kind of derived row first; it does
         // not hide the sources. Until processing has derived such rows (a new store has none), the
-        // answer is only in the events, so the free places go to an unfocused search.
+        // answer is only in the events, so the free places go to an unfocused search. It comes
+        // before the widening retry and, when the focused search found nothing, whatever the time:
+        // on a large store "for the customer meeting" used the budget up and answered nothing.
         if options.focus != shogun_memory::search::MemoryQueryFocus::Any
             && hits.len() < max_hits
-            && started.elapsed().as_millis() as u64 <= RETRIEVAL_BUDGET_MS
+            && (hits.is_empty() || within_retrieval_budget(started))
         {
             options.focus = shogun_memory::search::MemoryQueryFocus::Any;
             if let Ok(wider) = shogun_memory::search::search_federated(
@@ -1198,6 +1193,26 @@ impl Db {
                         hits.push(hit);
                     }
                 }
+            }
+        }
+        // The zero-hit retry widens to 100 candidates per source — the most expensive search
+        // this path can run, on exactly the vague questions where the first pass was already
+        // slow. It only runs while the turn is still inside the retrieval budget; past it the
+        // answer goes out ungrounded but on time (SLO-03 is measured from the press).
+        if hits.is_empty() && options.per_source_limit < 100 && within_retrieval_budget(started) {
+            options.per_source_limit = 100;
+            let retry_query = query_plan.retry_query.as_deref().unwrap_or(query);
+            // The connection is held here: check the space on it, never re-lock (E24).
+            let retry_embedding = self.query_embedding_on(&conn, retry_query);
+            if let Ok(retry) = shogun_memory::search::search_federated(
+                &conn,
+                retry_query,
+                retry_embedding.as_deref(),
+                now,
+                &options,
+                max_hits.saturating_mul(8).max(max_hits).min(100),
+            ) {
+                hits = rank_context_hits(query, &query_plan.topical_terms, retry.hits, max_hits);
             }
         }
 

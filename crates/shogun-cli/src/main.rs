@@ -14,6 +14,15 @@ use shogun_cli::parse::parse;
 use shogun_cli::{hint, http, port, wire};
 
 fn main() -> ExitCode {
+    // `shogun start | head -1`: the reader has what it wanted, so end like any other command.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>().map_or("", String::as_str);
+        if text.starts_with("failed printing to std") && text.contains("Broken pipe") {
+            std::process::exit(141);
+        }
+        report(info);
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // `models …` (E24) runs locally, like `principal import`: no server, no token.

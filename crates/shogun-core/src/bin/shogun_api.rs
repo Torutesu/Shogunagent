@@ -318,6 +318,14 @@ async fn serve_multi(root: std::path::PathBuf) -> std::io::Result<()> {
         "shogun-memory-api listening on http://{addr}  (multi-principal root: {}, max open: {max_open})",
         root.display()
     );
+    // One store here is a person's own machine. Open it now: the integrity check reads the whole
+    // file, and the first question after a restart would otherwise wait for it. In the background,
+    // so the server answers its status at once; a store that cannot open reports so when asked.
+    let on_disk = shogun_core::tenancy::dream_tick::principals_on_disk(&store);
+    if let [only] = on_disk.as_slice() {
+        let (store, only) = (store.clone(), only.clone());
+        std::thread::spawn(move || drop(store.open(&only)));
+    }
     let worker = processing_interval.map(|interval| tokio::spawn(
         shogun_core::tenancy::processing_runtime::run(store, credentials, clock, interval, connectors),
     ));

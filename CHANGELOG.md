@@ -4,6 +4,17 @@ This changelog tracks the Rust binary/container release. npm CLI and SDK package
 
 ## Unreleased
 
+### Fixed
+
+- On a store with many recent events, loading them after a start never finished: it was retried for ten
+  seconds, held the store meanwhile and was thrown away. It now takes a fraction of a second. On a
+  synthetic store of 50,000 events the first question after a restart went from 12.3 s to 2.3 s.
+- A server that holds one store opens it at start, so that first question no longer waits for the
+  store's integrity check unless it arrives within the first seconds.
+- `memory.recall` could answer nothing on a large store when the question named a meeting, a brief or a
+  period: the time budget ran out before the source events were searched.
+- `shogun start | head -1` ended with a panic message.
+
 ## 0.3.0 — 2026-12-25
 
 See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guidance and what was not verified.

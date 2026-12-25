@@ -190,6 +190,17 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_question_that_names_a_meeting_still_finds_the_events_on_a_slow_store() -> Result<(), Box<dyn std::error::Error>> {
+        let db = Db::open_in_memory(std::sync::Arc::new(|| 1_000_000))?;
+        let id = record(&db, "Heron", "agenda and risks for the customer visit", 900_000)?;
+        super::super::context::RETRIEVAL_BUDGET_SPENT.set(true);
+        let found = db.assemble_context("Heron risks for the customer meeting", 8, 400).evidence;
+        super::super::context::RETRIEVAL_BUDGET_SPENT.set(false);
+        assert!(found.iter().any(|e| e.event_id == id), "{} rows", found.len());
+        Ok(())
+    }
+
     fn legacy_knowledge_context_evidence(
         db: &Db,
         query: &str,
