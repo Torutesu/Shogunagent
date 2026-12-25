@@ -1055,6 +1055,40 @@ impl Db {
         max_hits: usize,
         excerpt_chars: usize,
     ) -> ContextRetrieval {
+        self.only_readable(self.gather_retrieval(query, window, max_hits, excerpt_chars))
+    }
+
+    /// The last check on what leaves: every lane cuts to what the call may read, and this one does
+    /// not depend on any of them having done so. Under a read limit only events with a readable
+    /// writer pass; when that cannot be checked, nothing does.
+    fn only_readable(&self, mut found: ContextRetrieval) -> ContextRetrieval {
+        let scope = shogun_memory::actor::current_read();
+        if scope.unrestricted() {
+            return found;
+        }
+        let limited = shogun_memory::actor::is_limited();
+        if limited {
+            found.summaries.clear();
+            found.screen_frames.clear();
+        }
+        let ids: Vec<i64> = found.evidence.iter().map(|e| e.event_id).collect();
+        if ids.is_empty() {
+            return found;
+        }
+        match self.with_conn("memory.context_scope", |c| shogun_memory::event_log::out_of_scope_ids(c, &ids, scope)) {
+            Ok(out) => found.evidence.retain(|e| !out.contains(&e.event_id) && (e.event_id > 0 || !limited)),
+            Err(_) => found.evidence.clear(),
+        }
+        found
+    }
+
+    fn gather_retrieval(
+        &self,
+        query: &str,
+        window: Option<(i64, i64)>,
+        max_hits: usize,
+        excerpt_chars: usize,
+    ) -> ContextRetrieval {
         if query.trim().is_empty() || max_hits == 0 {
             return ContextRetrieval::default();
         }

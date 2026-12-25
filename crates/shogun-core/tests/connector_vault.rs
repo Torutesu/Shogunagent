@@ -585,8 +585,10 @@ fn versioned_notion_snapshot_retains_small_factual_edits_and_replays_after_resta
     assert!(!generic_first.replayed);
     assert_eq!(generic_first.inserted, 1);
     let generic_revision = other.memory_backend().ingest(&revised_request).unwrap();
-    assert_eq!((generic_revision.inserted, generic_revision.deduplicated, generic_revision.near_duplicates), (0, 1, 1));
-    assert_eq!(generic_revision.event_ids, generic_first.event_ids);
+    assert_eq!((generic_revision.inserted, generic_revision.near_duplicates), (1, 0), "a changed date is new for any writer");
+    let generic_unchanged = other.memory_backend().ingest(&unchanged_request).unwrap();
+    assert_eq!((generic_unchanged.inserted, generic_unchanged.deduplicated), (0, 1), "only snapshots keep an unchanged body per version");
+    assert_eq!(generic_unchanged.event_ids, generic_revision.event_ids);
 
     drop(other);
     drop(backend);
@@ -616,16 +618,23 @@ fn refetched_snapshot_repairs_a_lossy_pre_upgrade_receipt() {
     http.version.store(2, Ordering::SeqCst);
     let revised_request = http.request();
 
-    // Reproduce the old read-sync dispatch, including its successful but lossy receipt.
+    // The receipt an older version left: under the hash of the key alone, naming the first
+    // version's event for the revision it dropped.
     let handle = store.open(&principal).unwrap();
     let backend = handle.memory_backend();
     let original = backend.ingest(&first_request).unwrap();
-    let lost_revision = backend.ingest(&revised_request).unwrap();
-    assert_eq!((lost_revision.inserted, lost_revision.near_duplicates), (0, 1));
-    assert_eq!(lost_revision.event_ids, original.event_ids);
     drop(backend);
     drop(handle);
     store.close_all();
+    let hash: String = <sha2::Sha256 as sha2::Digest>::digest(revised_request.idempotency_key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let conn = shogun_memory::open_encrypted(root.0.join("snapshot_upgrade/memory.db"), &DbKey::new([0x68; 32])).unwrap();
+    let added = conn.execute(
+        "INSERT INTO ingest_receipts (idempotency_key_hash, actor, thread_key, event_ids, created_at)
+         SELECT ?1, actor, thread_key, event_ids, created_at FROM ingest_receipts",
+        [&hash],
+    ).unwrap();
+    assert_eq!(added, 1);
+    drop(conn);
 
     // Merely reopening does not backfill anything. Repair happens when that version is fetched.
     let handle = store.open(&principal).unwrap();
