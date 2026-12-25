@@ -859,7 +859,7 @@ fn forget(asked: &Value, yes: bool) -> Outcome<()> {
         // A short pause lets whoever is waiting for the store go first.
         std::thread::sleep(Duration::from_millis(20));
         let gone = done["records"].as_u64().unwrap_or(0);
-        if gone % 2_000 == 0 {
+        if gone.is_multiple_of(2_000) {
             eprintln!("{gone} of {total} removed");
         }
     }
