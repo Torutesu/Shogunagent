@@ -44,5 +44,8 @@ run cargo test --workspace
 # feature-gated shogun-core test: none is gated on a feature's absence. See ci.yml.
 run cargo test -p shogun-core --features daemon-server --locked
 run cargo test -p shogun-mcp --features server
+# The search model's and its runtime's files: compiled above, but only this lane runs their tests.
+run cargo test -p shogun-core --features daemon-server,embed-local --lib embed_models --locked
+run cargo test -p shogun-memory --features embed-local --lib embed_onnx --locked
 
 echo "feature matrix: OK"
