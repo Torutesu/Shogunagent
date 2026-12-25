@@ -111,4 +111,5 @@ fn a_name_alone_is_enough_to_bring_up_what_is_known_about_it() {
         assert_eq!(shown(prompt), None, "{prompt}");
     }
     assert_eq!(names("Ask Mira. Then update README and Osprey-2 (Heron too)"), ["Mira", "Osprey", "Heron"]);
+    assert_eq!(names("Tell Maya, Marcus and Jane by Fri, Sept 3 or Monday in May"), ["Maya", "Marcus", "Jane"]);
 }

@@ -269,11 +269,14 @@ fn latin_words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// The names a prompt gives: "Kestrel" in "Draft the Kestrel status mail". A capital that only
 /// starts a sentence, an acronym, a day or a month names nothing.
 fn names(prompt: &str) -> Vec<&str> {
-    const DATES: &[&str] = &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-        "mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    const DATES: &[&str] = &["january", "february", "march", "april", "may", "june", "july", "august", "september",
+        "october", "november", "december", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    const SHORT: &[&str] = &["tues", "thur", "thurs", "sept"];
     latin_words(prompt)
         .filter(|(at, word)| {
-            let dated = word.get(..3).is_some_and(|start| DATES.contains(&start.to_ascii_lowercase().as_str()));
+            let lower = word.to_ascii_lowercase();
+            let dated = SHORT.contains(&lower.as_str())
+                || DATES.iter().any(|day| *day == lower || (lower.len() == 3 && day.starts_with(&lower)));
             let opens = prompt[..*at].trim_end_matches([' ', '"', '\'', '`', '(']).chars().next_back()
                 .is_none_or(|c| matches!(c, '.' | '!' | '?' | ':' | '\n' | '。' | '-' | '*' | '#'));
             let runs_on = prompt[at + word.len()..].chars().next().is_some_and(|c| !c.is_ascii() && c.is_alphabetic());

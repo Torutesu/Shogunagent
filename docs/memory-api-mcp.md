@@ -346,6 +346,12 @@ one JSON-RPC request per `POST`; `GET` and `DELETE` answer 405. `server/discover
 capabilities, `tools/list` and `resources/list` carry `ttlMs` / `cacheScope` (`private`: the
 answer depends on the bearer), and a read's result carries the same hints under `_meta`.
 
+A client that names `2026-07-28` in `params._meta["io.modelcontextprotocol/protocolVersion"]` (Codex,
+the official libraries in their new mode) gets the shapes that version defines: `resultType:
+"complete"` on every finished call, with a queued approval in `approval` and in the text, and an L2
+form as an `inputRequests` map. Without the field, replies keep the `approval_required` and array
+shapes below, which this project's SDKs read. An unknown version is refused with `-32022`.
+
 `shogun-api --multi` serves `/mcp` too: every request resolves its principal from its own bearer
 through the same resolver REST uses (`TokenPrincipalMap` until `apps/api` issues agent keys),
 reads and writes that principal's file as the bearer's agent, and shares the server's one

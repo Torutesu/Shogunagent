@@ -129,7 +129,7 @@ fn settled_quantity(name: Option<&str>, asked: u64, reply: &Value) -> u64 {
         return 0;
     }
     let result = &reply["result"];
-    if result["isError"] == Value::Bool(true) || result.get("resultType").is_some_and(|kind| !kind.is_null()) {
+    if result["isError"] == Value::Bool(true) || result.get("resultType").is_some_and(|kind| !kind.is_null() && kind != "complete") {
         return 0;
     }
     let Some(tool) = name.and_then(Tool::from_wire) else {
@@ -484,6 +484,10 @@ mod tests {
         assert_eq!(taken(text(r#"{"usage":{"quantity":2,"unit":"events"}}"#)), Some(2));
         assert_eq!(taken(text(r#"{"usage":{"quantity":0,"unit":"events"},"result":{"replayed":true}}"#)), Some(0), "an idempotent replay adds nothing");
         assert_eq!(taken(text(r#"{"accepted":true}"#)), Some(2), "no usage: the requested count");
+        let complete = text(r#"{"usage":{"quantity":2,"unit":"events"}}"#).replacen(r#""isError""#, r#""resultType":"complete","isError""#, 1);
+        assert_eq!(taken(complete), Some(2), "a 2026-07-28 client's result settles the same");
+        let queued = text(r#"{"pending":true,"approval_id":3}"#).replacen(r#""isError""#, r#""resultType":"complete","isError""#, 1);
+        assert_eq!(taken(queued), Some(0), "queued for a human: nothing ran");
         assert_eq!(taken(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"missing_argument: idempotency_key is required"}}"#.into()), Some(0));
         assert_eq!(taken(r#"{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{}"}],"isError":true}}"#.into()), Some(0));
     }

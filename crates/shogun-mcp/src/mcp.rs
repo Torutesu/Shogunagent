@@ -562,7 +562,7 @@ impl<B: MemoryBackend> McpServer<B> {
         let Ok(mut value) = serde_json::from_str::<Value>(&reply) else { return Some(reply) };
         match value.get_mut("result").and_then(Value::as_object_mut) {
             Some(result) => {
-                result.entry("resultType").or_insert_with(|| json!("complete"));
+                crate::mrtr::as_specified(result);
                 Some(value.to_string())
             }
             None => Some(reply),

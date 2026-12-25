@@ -48,11 +48,42 @@ pub enum Confirmation {
     Declined,
 }
 
+/// Give a result the shape MCP 2026-07-28 defines, for a client that says it speaks it: the
+/// official libraries fail a call on an unknown `resultType`, and read `inputRequests` as a map.
+/// Our own SDKs do not send the version and keep the shape above.
+pub fn as_specified(result: &mut serde_json::Map<String, Value>) {
+    match result.get("resultType").and_then(Value::as_str) {
+        // The call is over: the request is queued. The URL and the poll stay in the text and in
+        // `approval`.
+        Some(RESULT_APPROVAL_REQUIRED) => {
+            result.remove("inputRequests");
+            result.insert("resultType".into(), json!("complete"));
+        }
+        Some(RESULT_INPUT_REQUIRED) => {
+            let Some(Value::Array(asked)) = result.remove("inputRequests") else { return };
+            let forms = asked.into_iter().map(|form| {
+                let message = format!("{} Arguments: {}", form["message"].as_str().unwrap_or_default(), form["arguments"]);
+                let params = json!({ "mode": "form", "message": message, "requestedSchema": form["requestedSchema"] });
+                (form["id"].as_str().unwrap_or(INPUT_REQUEST_ID).to_string(), json!({ "method": "elicitation/create", "params": params }))
+            });
+            result.insert("inputRequests".into(), Value::Object(forms.collect()));
+        }
+        Some(_) => {}
+        None => {
+            result.insert("resultType".into(), json!("complete"));
+        }
+    }
+}
+
 /// Read the confirmation out of `params.inputResponses`: an array of
 /// `{ "id": "l2_confirm", "action": "accept" | "decline" | "cancel", "content": { "confirm": true } }`
 /// (the elicitation result shape). An entry without an `id` counts when it is the only one. An
 /// `accept` whose `content.confirm` is not `true` is a decline: nothing runs on a blank form.
+/// MCP 2026-07-28 sends a map from the id to the answer instead.
 pub fn confirmation(responses: Option<&Value>) -> Confirmation {
+    if let Some(entry) = responses.and_then(Value::as_object).and_then(|map| map.get(INPUT_REQUEST_ID)) {
+        return answered(entry);
+    }
     let Some(responses) = responses.and_then(Value::as_array) else {
         return Confirmation::Missing;
     };
@@ -60,9 +91,10 @@ pub fn confirmation(responses: Option<&Value>) -> Confirmation {
         Some(id) => id == INPUT_REQUEST_ID,
         None => responses.len() == 1,
     });
-    let Some(entry) = entry else {
-        return Confirmation::Missing;
-    };
+    entry.map_or(Confirmation::Missing, answered)
+}
+
+fn answered(entry: &Value) -> Confirmation {
     match entry.get("action").and_then(Value::as_str).unwrap_or("accept") {
         "accept" if entry["content"]["confirm"] == Value::Bool(true) => Confirmation::Accepted,
         _ => Confirmation::Declined,
@@ -291,6 +323,36 @@ mod tests {
         assert!(without["result"].get("inputRequests").is_none(), "no URL, no URL-mode request");
         let text: Value = serde_json::from_str(without["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text["next_action"], "poll_status");
+    }
+
+    #[test]
+    fn a_client_of_the_new_version_gets_the_shapes_it_defines() {
+        let shape = |result: Value| {
+            let Value::Object(mut map) = result else { panic!("an object") };
+            as_specified(&mut map);
+            Value::Object(map)
+        };
+        assert_eq!(shape(json!({ "content": [] })), json!({ "content": [], "resultType": "complete" }));
+
+        let pending = json!({ "result": { "content": [{ "type": "text", "text": r#"{"pending":true,"approval_id":9,"level":"L3"}"# }] } });
+        let queued: Value = serde_json::from_str(&shape_approval(pending.to_string(), |_, _| Some("https://a.example/t".into()))).unwrap();
+        let queued = shape(queued["result"].clone());
+        assert_eq!(queued["resultType"], "complete");
+        assert_eq!(queued["approval"]["url"], "https://a.example/t");
+        assert!(queued["content"][0]["text"].as_str().unwrap().contains("https://a.example/t"));
+        assert!(queued.get("inputRequests").is_none());
+
+        let asked = shape(input_required(Tool::FormsInspect, &json!({ "id": 7 }), None).unwrap());
+        assert_eq!(asked["resultType"], RESULT_INPUT_REQUIRED);
+        let form = &asked["inputRequests"][INPUT_REQUEST_ID];
+        assert_eq!(form["method"], "elicitation/create");
+        assert_eq!(form["params"]["requestedSchema"]["required"], json!(["confirm"]));
+        assert!(form["params"]["message"].as_str().unwrap().contains(r#"{"id":7}"#), "the human sees what will run");
+        let answer = |body: Value| confirmation(Some(&json!({ INPUT_REQUEST_ID: body })));
+        assert_eq!(answer(json!({ "action": "accept", "content": { "confirm": true } })), Confirmation::Accepted);
+        assert_eq!(answer(json!({ "action": "accept", "content": {} })), Confirmation::Declined);
+        assert_eq!(answer(json!({ "action": "decline" })), Confirmation::Declined);
+        assert_eq!(confirmation(Some(&json!({}))), Confirmation::Missing);
     }
 
     #[test]
