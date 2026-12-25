@@ -417,6 +417,8 @@ The sidecar's approval decision API (`crates/shogun-mcp/src/remote_approvals.rs`
 | `GET /v1/acl` · MCP `acl.list` · `shogun acl list` | any agent key (read) | scratch and Team grants, read limits |
 | `POST /v1/acl/grant`, `/v1/acl/revoke` · `shogun acl grant\|revoke <json>` | the operator only | change a grant |
 | `POST /v1/acl/limit` · `shogun acl limit <json>` · local store: `shogun access` | the operator only | set or lift an agent's read limit |
+| `POST /v1/records/list` · local store: `shogun records` | the operator only | stored records, newest first: `ids`, `app`, `writer`, `from_ms`, `to_ms` (all that are set must match), `limit` (20, at most 200). 400 characters of each; whole when asked by `ids` |
+| `POST /v1/records/forget` · local store: `shogun forget` | the operator only | remove the records the same fields select, with their index entries, the summaries and briefs that may quote them, and people, projects, commitments and open loops that no other record supports. At most 200 per call: repeat it while `remaining` is not 0. No field at all, or an unknown one, is refused. Meetings and saved notes have their own deletion |
 | `GET`/`POST /v1/teams` · `shogun acl teams\|team <json>` | the operator only (multi-principal) | define teams |
 
 - **Decision token.** `sat1.<base64url(claims)>.<base64url(HMAC-SHA256)>` over

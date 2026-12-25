@@ -151,6 +151,41 @@ impl Db {
         .ok()
     }
 
+    /// The owner's view of what is stored: how many records match, and the newest `limit`.
+    pub fn records(
+        &self,
+        which: &shogun_memory::forget::Selection,
+        limit: usize,
+    ) -> Result<(usize, Vec<shogun_memory::forget::Record>), String> {
+        self.with_conn("records.list", |conn| shogun_memory::forget::list(conn, which, limit))
+            .map_err(|_| "records_unavailable".to_string())
+    }
+
+    /// Remove the records that match, with what only they support.
+    pub fn forget_records(
+        &self,
+        which: &shogun_memory::forget::Selection,
+        by: &str,
+    ) -> Result<shogun_memory::forget::Forgotten, String> {
+        let ctx = shogun_memory::actor::WriteContext {
+            actor: shogun_memory::actor::Actor::parse(by).map_err(|_| "invalid_actor".to_string())?,
+            namespace: shogun_memory::actor::Namespace::World,
+        };
+        let now = self.now_ms();
+        self.with_conn_mut("records.forget", |conn| {
+            let done = shogun_memory::forget::forget(conn, which, now, &ctx)?;
+            if !done.records.is_empty() {
+                self.activity_erase_generation
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+            for id in &done.records {
+                self.remove_hot_locked(*id);
+            }
+            Ok::<_, rusqlite::Error>(done)
+        })
+        .map_err(|_| "records_unavailable".to_string())
+    }
+
     // state writes (deliberate)
     // Unlike capture, state writes are low-frequency and deliberate (Dream Cycle consolidation,
     // API propose). They return the new id or `None` on failure so the caller (e.g. a Dream Cycle

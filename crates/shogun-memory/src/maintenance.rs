@@ -1105,37 +1105,8 @@ pub fn delete_since(conn: &mut Connection, cutoff_ts: i64) -> Result<DeleteRepor
         [],
     )?;
 
-    // Orphan sweep: any state row with no surviving provenance is removed (children first).
-    let commitments = sweep_orphans(&tx, "commitments")?;
-    let open_loops = sweep_orphans(&tx, "open_loops")?;
-    // A SURVIVING commitment/open_loop/thread can still reference a person/project that just
-    // lost its last provenance (their evidence lives in different events). Null those links
-    // before the parent sweep: with foreign_keys=ON and no ON DELETE clause, the sweep would
-    // otherwise FK-fail and roll back the entire deletion.
-    tx.execute(
-        "UPDATE commitments SET counterparty_id = NULL WHERE counterparty_id IN
-             (SELECT id FROM people WHERE id NOT IN
-                 (SELECT state_id FROM state_provenance WHERE state_table='people'))",
-        [],
-    )?;
-    tx.execute(
-        "UPDATE open_loops SET counterparty_id = NULL WHERE counterparty_id IN
-             (SELECT id FROM people WHERE id NOT IN
-                 (SELECT state_id FROM state_provenance WHERE state_table='people'))",
-        [],
-    )?;
-    for table in ["commitments", "open_loops", "threads"] {
-        tx.execute(
-            &format!(
-                "UPDATE {table} SET project_id = NULL WHERE project_id IN
-                     (SELECT id FROM projects WHERE id NOT IN
-                         (SELECT state_id FROM state_provenance WHERE state_table='projects'))"
-            ),
-            [],
-        )?;
-    }
-    let people = sweep_orphans(&tx, "people")?;
-    let projects = sweep_orphans(&tx, "projects")?;
+    let swept = sweep_state(&tx)?;
+    settle_event_ids(&tx)?;
 
     let search_documents_after: usize = tx.query_row(
         "SELECT count(*) FROM search_documents",
@@ -1156,10 +1127,10 @@ pub fn delete_since(conn: &mut Connection, cutoff_ts: i64) -> Result<DeleteRepor
 
     Ok(DeleteReport {
         events,
-        people,
-        projects,
-        commitments,
-        open_loops,
+        people: swept.people.len(),
+        projects: swept.projects.len(),
+        commitments: swept.commitments.len(),
+        open_loops: swept.open_loops.len(),
         // Threads left with no events; ones that kept older events are re-dated, not counted.
         threads,
         sessions,
@@ -1188,25 +1159,104 @@ pub fn delete_since(conn: &mut Connection, cutoff_ts: i64) -> Result<DeleteRepor
     })
 }
 
-/// DELETE for one state table's rows that have no remaining provenance row. `None` for a table
-/// this sweep does not know — a fifth state table added without touching here should be skipped,
-/// not panic the maintenance thread mid-transaction (the caller treats it as "nothing to sweep").
-fn orphan_sql(table: &str) -> Option<&'static str> {
-    Some(match table {
-        "commitments" => "DELETE FROM commitments WHERE id NOT IN (SELECT state_id FROM state_provenance WHERE state_table='commitments')",
-        "open_loops" => "DELETE FROM open_loops WHERE id NOT IN (SELECT state_id FROM state_provenance WHERE state_table='open_loops')",
-        "people" => "DELETE FROM people WHERE id NOT IN (SELECT state_id FROM state_provenance WHERE state_table='people')",
-        "projects" => "DELETE FROM projects WHERE id NOT IN (SELECT state_id FROM state_provenance WHERE state_table='projects')",
-        _ => return None,
-    })
+/// State rows removed because no record supports them any more, by table.
+#[derive(Debug, Default)]
+pub(crate) struct SweptState {
+    pub people: Vec<i64>,
+    pub projects: Vec<i64>,
+    pub commitments: Vec<i64>,
+    pub open_loops: Vec<i64>,
 }
 
-/// Run the orphan sweep for `table`, or 0 when the table is unknown to [`orphan_sql`].
-fn sweep_orphans(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<usize, rusqlite::Error> {
-    match orphan_sql(table) {
-        Some(sql) => tx.execute(sql, []),
-        None => Ok(0),
+impl SweptState {
+    pub(crate) fn tables(&self) -> [(&'static str, &[i64]); 4] {
+        [
+            ("commitments", &self.commitments),
+            ("open_loops", &self.open_loops),
+            ("people", &self.people),
+            ("projects", &self.projects),
+        ]
     }
+}
+
+/// Orphan sweep: any state row with no surviving provenance is removed (children first), with its
+/// index entry and whatever else names it by id.
+pub(crate) fn sweep_state(tx: &Connection) -> Result<SweptState, rusqlite::Error> {
+    let commitments = sweep_orphans(tx, "commitments")?;
+    let open_loops = sweep_orphans(tx, "open_loops")?;
+    // A SURVIVING commitment/open_loop/thread can still reference a person/project that just
+    // lost its last provenance (their evidence lives in different events). Null those links
+    // before the parent sweep: with foreign_keys=ON and no ON DELETE clause, the sweep would
+    // otherwise FK-fail and roll back the entire deletion.
+    tx.execute(
+        "UPDATE commitments SET counterparty_id = NULL WHERE counterparty_id IN
+             (SELECT id FROM people WHERE id NOT IN
+                 (SELECT state_id FROM state_provenance WHERE state_table='people'))",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE open_loops SET counterparty_id = NULL WHERE counterparty_id IN
+             (SELECT id FROM people WHERE id NOT IN
+                 (SELECT state_id FROM state_provenance WHERE state_table='people'))",
+        [],
+    )?;
+    for table in ["commitments", "open_loops", "threads"] {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET project_id = NULL WHERE project_id IN
+                     (SELECT id FROM projects WHERE id NOT IN
+                         (SELECT state_id FROM state_provenance WHERE state_table='projects'))"
+            ),
+            [],
+        )?;
+    }
+    let swept = SweptState { commitments, open_loops, people: sweep_orphans(tx, "people")?, projects: sweep_orphans(tx, "projects")? };
+    // Ids are reused, so nothing may keep naming a row that is gone.
+    tx.execute(
+        "DELETE FROM state_disputes WHERE state_table = 'commitments'
+            AND (earlier_id NOT IN (SELECT id FROM commitments) OR later_id NOT IN (SELECT id FROM commitments))",
+        [],
+    )?;
+    for (table, ids) in swept.tables() {
+        for id in ids {
+            tx.execute(
+                "DELETE FROM relations WHERE (subject_kind = ?1 AND subject_id = ?2) OR (object_kind = ?1 AND object_id = ?2)",
+                rusqlite::params![table, id],
+            )?;
+            tx.execute(
+                "DELETE FROM search_documents WHERE source_table = ?1 AND source_id = CAST(?2 AS TEXT)",
+                rusqlite::params![table, id],
+            )?;
+        }
+    }
+    Ok(swept)
+}
+
+/// After events were deleted. The newest ids are handed out again (no AUTOINCREMENT), so the scan
+/// for outcomes must not stand past them, or it skips the next records; and a receipt must not
+/// answer a repeated save with the id of someone else's record.
+pub(crate) fn settle_event_ids(tx: &Connection) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "UPDATE loop_update_scan SET last_event_id = MIN(last_event_id, COALESCE((SELECT MAX(id) FROM event_log), 0))",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE ingest_receipts SET event_ids =
+            (SELECT json_group_array(value) FROM json_each(event_ids) WHERE value IN (SELECT id FROM event_log))
+          WHERE json_valid(event_ids)
+            AND EXISTS (SELECT 1 FROM json_each(event_ids) WHERE value NOT IN (SELECT id FROM event_log))",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Delete `table`'s rows that no provenance row supports, and say which.
+fn sweep_orphans(tx: &Connection, table: &'static str) -> Result<Vec<i64>, rusqlite::Error> {
+    let mut stmt = tx.prepare(&format!(
+        "DELETE FROM {table} WHERE id NOT IN (SELECT state_id FROM state_provenance WHERE state_table = '{table}') RETURNING id"
+    ))?;
+    let ids = stmt.query_map([], |row| row.get(0))?.collect();
+    ids
 }
 
 #[cfg(test)]
@@ -1252,6 +1302,20 @@ mod tests {
 
     // shadow the crate import path for the test helper
     use crate::state::insert_commitment;
+
+    #[test]
+    fn a_relation_read_from_a_record_goes_with_it() {
+        let mut conn = crate::open_in_memory().unwrap();
+        seed(&mut conn);
+        conn.execute(
+            "INSERT INTO relations (subject_kind, subject_id, predicate, object_kind, object_id, valid_from, confidence, provenance_event_id, created_at)
+             VALUES ('people', 1, 'owns', 'commitments', 1, 1, 0.8, 1, 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(delete_since(&mut conn, 0).unwrap().events, 1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM relations", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
 
     #[test]
     fn export_includes_events_and_state_with_content() {

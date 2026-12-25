@@ -53,6 +53,8 @@ shogun connect codex --auto
 
 Then use any of it from the terminal: `shogun recall "Kestrel deadline"`.
 
+See what is stored with `shogun records`, and take it back out with `shogun forget 42`, `--last 2h` or `--by cursor`. It shows what it will remove and asks first. What was derived only from those records goes too.
+
 **Know before you connect.** The store is encrypted and stays on your machine, but what an agent reads from it goes to that agent's model provider, like anything else in its context. A connected client reads the whole store until you limit it: `shogun access cursor own` leaves Cursor only what it saved, `shogun access cursor codex` adds what Codex saved, and `shogun access` lists the limits. The limit covers reads through ShogunAgent. It is not a sandbox: an agent that can run commands or read files as you can still reach the store. Back up `~/.shogunagent/db.key`: nothing else opens the store.
 
 ## What it can and cannot tell you

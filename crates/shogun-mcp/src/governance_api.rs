@@ -12,14 +12,17 @@
 //! | acl.grant      | — (never)      | `POST /v1/acl/grant` (admin)           | `shogun acl grant <json>` (admin) |
 //! | acl.limit      | — (never)      | `POST /v1/acl/limit` (admin)           | `shogun acl limit <json>` (admin) |
 //! | acl.revoke     | — (never)      | `POST /v1/acl/revoke` (admin)          | `shogun acl revoke <json>` (admin) |
+//! | records.list   | — (never)      | `POST /v1/records/list` (admin)        | `shogun records` (local store) |
+//! | records.forget | — (never)      | `POST /v1/records/forget` (admin)      | `shogun forget` (local store) |
 //!
-//! Deciding and granting are a human's or an operator's: they are not tools an agent can call,
+//! Deciding, granting and forgetting are a human's or an operator's: they are not tools an agent can call,
 //! and the REST routes refuse an agent's bearer.
 
 use serde_json::{json, Value};
 use shogun_memory::acl::{PrincipalGrant, ReadLimitRow, ScratchAccess, ScratchGrant};
 use shogun_memory::actor::Actor;
 use shogun_memory::audit::{AuditEntry, AuditRecord, MAX_LIST};
+use shogun_memory::forget::{Forgotten, Record, Selection, MAX_PAGE};
 
 /// `audit.list` arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,92 @@ pub enum AclOperation {
     RevokePrincipal { grantee_principal: String },
     /// `acl.limit`: let `agent` read only its own events and those of `writers`; `None` lifts it.
     LimitReads { agent: String, writers: Option<Vec<Actor>> },
+}
+
+/// Characters of each record a page shows; a record asked for by id comes whole.
+const PREVIEW_CHARS: usize = 400;
+
+/// Parse the body of `records.list` and `records.forget`, and the page size of the former:
+/// `{"ids"?: [int], "app"?: str, "writer"?: "codex", "from_ms"?: int, "to_ms"?: int, "limit"?: 1..=200}`.
+/// An unknown field is refused: skipping a mistyped one would select more than was asked for.
+pub fn records_selection(body: &Value) -> Result<(Selection, usize), String> {
+    const FIELDS: [&str; 7] = ["principal", "ids", "app", "writer", "from_ms", "to_ms", "limit"];
+    let fields = body.as_object().ok_or("invalid_json: the body must be a JSON object.")?;
+    if let Some(unknown) = fields.keys().find(|key| !FIELDS.contains(&key.as_str())) {
+        return Err(format!("invalid_field: `{unknown}` is not one of {}.", FIELDS.join(", ")));
+    }
+    let set = |key: &str| fields.get(key).filter(|value| !value.is_null());
+    let int = |key: &str| {
+        set(key)
+            .map(|value| value.as_i64().ok_or_else(|| format!("invalid_{key}: {key} must be milliseconds since the epoch.")))
+            .transpose()
+    };
+    let ids = match set("ids") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .filter(|ids| !ids.is_empty())
+            .and_then(|ids| ids.iter().map(Value::as_i64).collect::<Option<Vec<_>>>())
+            .ok_or("invalid_ids: ids must be a list of record ids.")?,
+    };
+    let app = match set("app") {
+        None => None,
+        Some(value) => Some(
+            value.as_str().map(str::trim).filter(|app| !app.is_empty()).ok_or("invalid_app: app must be an app or source name.")?.to_string(),
+        ),
+    };
+    let writer = match set("writer") {
+        None => None,
+        Some(value) => {
+            let id = value.as_str().unwrap_or_default();
+            let parsed = if id.contains(':') { Actor::parse(id) } else { Actor::agent(id) };
+            Some(parsed.map_err(|_| "invalid_writer: writer must be an actor id such as agent:codex.")?.as_str().to_string())
+        }
+    };
+    let limit = match set("limit") {
+        None => 20,
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=MAX_PAGE).contains(n))
+            .ok_or_else(|| format!("invalid_limit: limit must be between 1 and {MAX_PAGE}."))?,
+    };
+    Ok((Selection { ids, app, writer, from_ms: int("from_ms")?, to_ms: int("to_ms")? }, limit))
+}
+
+/// The `records.list` result, newest first.
+pub fn records_json(total: usize, records: &[Record], whole: bool) -> Value {
+    let records: Vec<Value> = records
+        .iter()
+        .map(|r| {
+            let cut = if whole { None } else { r.content.char_indices().nth(PREVIEW_CHARS).map(|(at, _)| at) };
+            json!({
+                "id": r.id,
+                "ts": r.ts,
+                "source": r.source,
+                "app": r.app,
+                "window": r.window,
+                "writer": r.writer,
+                "text": &r.content[..cut.unwrap_or(r.content.len())],
+                "truncated": cut.is_some(),
+            })
+        })
+        .collect();
+    json!({ "tool": "records.list", "total": total, "records": records })
+}
+
+/// The `records.forget` result.
+pub fn forgotten_json(done: &Forgotten) -> Value {
+    json!({
+        "tool": "records.forget",
+        "records": done.records.len(),
+        "remaining": done.remaining,
+        "people": done.people,
+        "projects": done.projects,
+        "commitments": done.commitments,
+        "open_loops": done.open_loops,
+        "summaries": done.summaries,
+    })
 }
 
 /// Parse an `acl.limit` body: `{"agent":"cursor","writers":["codex"]}` (its own events are always
@@ -267,6 +356,19 @@ mod tests {
         assert!(acl_change(&json!({"grantee":"a","agent":"a"}), true).is_err());
         assert!(acl_change(&json!({"grantee":"b","agent":"a","access":"admin"}), true).is_err());
         assert!(acl_change(&json!({"kind":"world"}), true).is_err());
+    }
+
+    #[test]
+    fn a_selection_never_widens_by_mistake() {
+        let (which, limit) = records_selection(&json!({"ids":[3,4],"writer":"codex","from_ms":5,"app":null,"limit":7})).unwrap();
+        assert_eq!((which.ids.as_slice(), which.writer.as_deref(), which.from_ms, which.app.as_deref(), limit), (&[3, 4][..], Some("agent:codex"), Some(5), None, 7));
+        assert!(records_selection(&json!({})).unwrap().0.is_everything());
+        for bad in [
+            json!([]), json!({"wirter":"codex"}), json!({"ids":[]}), json!({"ids":["3"]}), json!({"ids":3}), json!({"app":" "}),
+            json!({"writer":""}), json!({"writer":7}), json!({"from_ms":"yesterday"}), json!({"limit":0}), json!({"limit":201}),
+        ] {
+            assert!(records_selection(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

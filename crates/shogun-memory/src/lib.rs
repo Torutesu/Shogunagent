@@ -45,6 +45,7 @@ pub mod event_log;
 pub mod export;
 pub mod extract;
 pub mod fact_values;
+pub mod forget;
 pub mod fts_compact;
 pub mod fusion_supply;
 pub mod knowledge;

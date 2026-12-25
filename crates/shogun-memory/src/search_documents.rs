@@ -682,6 +682,9 @@ pub(crate) fn delete_canonical_event_in(
         "DELETE FROM state_provenance WHERE event_id = ?1",
         [event_id],
     )?;
+    // Imported relations (V97) name one event each, with no cascade: left behind, one of them
+    // failed the whole deletion.
+    conn.execute("DELETE FROM relations WHERE provenance_event_id = ?1", [event_id])?;
     conn.execute("DELETE FROM screen_frames WHERE event_id = ?1", [event_id])?;
     conn.execute("DELETE FROM event_vec WHERE rowid = ?1", [event_id])?;
     conn.execute(

@@ -8,6 +8,7 @@
 //! | `POST /v1/approvals/{id}/decide`       | the gateway (token) or the operator (admin bearer) |
 //! | `POST /v1/acl/grant`, `/v1/acl/revoke` | the operator (admin bearer)           |
 //! | `POST /v1/acl/limit`                   | the operator (admin bearer)           |
+//! | `POST /v1/records/list`, `/v1/records/forget` | the operator (admin bearer)    |
 //! | `GET  /v1/teams`, `POST /v1/teams`     | the operator (admin bearer), multi-principal only |
 //! | `DELETE /v1/principals/{id}`           | the operator (admin bearer), multi-principal only (E39) |
 //!
@@ -211,6 +212,7 @@ pub(super) fn admin_route(state: &AppState, req: &Incoming<'_>) -> Option<(u16, 
             _ => error(404, "not_found", "No such approval."),
         }),
         (Method::Post, ["v1", "acl", op @ ("grant" | "revoke" | "limit")]) => Some(acl_change(state, req, op)),
+        (Method::Post, ["v1", "records", op @ ("list" | "forget")]) => Some(records(state, req, op)),
         (_, ["v1", "teams"]) => Some(teams(state, req)),
         _ => None,
     }
@@ -550,6 +552,47 @@ fn acl_change(state: &AppState, req: &Incoming<'_>, op: &str) -> (u16, String) {
         Err(code) => error(503, &code, "The principal's store is unavailable; retry."),
     };
     state.audit(backend.as_ref(), (&by, principal.as_deref()), (route, "admin", crate::governance_api::outcome_of(answer.0, &answer.1)), req.request_id);
+    answer
+}
+
+/// The owner's own view of the store, and taking a chosen part of it back out.
+fn records(state: &AppState, req: &Incoming<'_>, op: &str) -> (u16, String) {
+    const BY: &str = "human:admin";
+    if !state.admin_ok(req.bearer) {
+        return state.not_admin(req.bearer, "Listing or forgetting stored records");
+    }
+    let Some(body) = req.body.and_then(|body| serde_json::from_str::<Value>(body).ok()) else {
+        return error(400, "invalid_json", "The body must be a JSON object, for example {\"writer\":\"codex\",\"limit\":20}.");
+    };
+    let (which, limit) = match crate::governance_api::records_selection(&body) {
+        Ok(parsed) => parsed,
+        Err(message) => return error(400, message.split(':').next().unwrap_or("invalid_request"), &message),
+    };
+    let principal = body["principal"].as_str();
+    let backend = match state.store_of(principal) {
+        Ok(backend) => backend,
+        Err(refusal) => return refusal,
+    };
+    let unavailable = |code: String| error(503, &code, "The principal's store is unavailable; nothing was changed. Retry.");
+    if op == "list" {
+        return match backend.records(&which, limit) {
+            Ok((total, page)) => (200, crate::governance_api::records_json(total, &page, !which.ids.is_empty()).to_string()),
+            Err(code) => unavailable(code),
+        };
+    }
+    if which.is_everything() {
+        return error(400, "nothing_selected", "Say which records to forget: ids, app, writer, from_ms or to_ms.");
+    }
+    let answer = match backend.forget_records(&which, BY) {
+        Ok(done) => (200, crate::governance_api::forgotten_json(&done).to_string()),
+        Err(code) => unavailable(code),
+    };
+    state.audit(
+        backend.as_ref(),
+        (BY, principal),
+        ("records.forget", "admin", crate::governance_api::outcome_of(answer.0, &answer.1)),
+        req.request_id,
+    );
     answer
 }
 
