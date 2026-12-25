@@ -844,7 +844,7 @@ fn forget(asked: &Value, yes: bool) -> Outcome<()> {
         }
     }
     // In parts, so whatever else uses the store waits for one part at most.
-    let mut done = json!({});
+    let (mut done, mut kept) = (json!({}), 0);
     loop {
         let part = as_operator(&store, "/v1/records/forget", asked).map_err(|why| match done["records"].as_u64() {
             Some(n) if n > 0 => format!("{} removed, then: {why}. The same command goes on from there", counted(n, "record")),
@@ -853,6 +853,7 @@ fn forget(asked: &Value, yes: bool) -> Outcome<()> {
         for (key, _) in REMOVED {
             done[key] = json!(done[key].as_u64().unwrap_or(0) + part[key].as_u64().unwrap_or(0));
         }
+        kept += part["kept_edited"].as_u64().unwrap_or(0);
         if part["remaining"].as_u64().unwrap_or(0) == 0 || part["records"].as_u64().unwrap_or(0) == 0 {
             break;
         }
@@ -864,6 +865,9 @@ fn forget(asked: &Value, yes: bool) -> Outcome<()> {
         }
     }
     println!("{}", forgotten_line(&done));
+    if kept > 0 {
+        println!("Kept {} from those records that you had edited or pinned (`shogun state delete` removes such an entry).", counted(kept, "entry"));
+    }
     println!("Not affected: notes and commitments entered directly, exports, backups, and what a client already sent to its model.");
     Ok(())
 }
@@ -873,6 +877,7 @@ fn counted(n: u64, what: &str) -> String {
         (1, one) => one.to_string(),
         (_, "person") => "people".into(),
         (_, "summary") => "summaries".into(),
+        (_, "entry") => "entries".into(),
         (_, one) => format!("{one}s"),
     };
     format!("{n} {plural}")

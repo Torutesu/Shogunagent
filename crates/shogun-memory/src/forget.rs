@@ -7,7 +7,8 @@
 //! stays, with the evidence that is left.
 //!
 //! What it does not reach: what was written down directly rather than read from a record (saved
-//! notes, and commitments and open loops made with `state.create`), meetings (`session::delete_meeting`
+//! notes, and commitments and open loops made with `state.create`), state the user pinned or edited,
+//! meetings (`session::delete_meeting`
 //! takes the transcript with them), and copies that left the store: exports, backups, and what an
 //! agent already sent to its model.
 
@@ -68,6 +69,8 @@ pub struct Forgotten {
     pub open_loops: usize,
     /// Records that match and are still there: ask again until this is 0.
     pub remaining: usize,
+    /// State that came from these records and stays because the user pinned or edited it.
+    pub kept: usize,
     /// Period summaries and briefs. They are written again from what is left when they are due.
     pub summaries: usize,
 }
@@ -177,7 +180,18 @@ pub fn forget(
         params![threads, now],
     )?;
 
-    let swept = crate::maintenance::sweep_state(&tx, &candidates)?;
+    let swept = crate::maintenance::sweep_state(&tx, &candidates, i64::MAX)?;
+    let mut kept = 0;
+    for (table, ids) in candidates.tables() {
+        kept += tx.query_row(
+            &format!(
+                "SELECT count(*) FROM {table} WHERE id IN (SELECT value FROM json_each(?1))
+                    AND id NOT IN (SELECT state_id FROM state_provenance WHERE state_table = '{table}')"
+            ),
+            [serde_json::json!(ids).to_string()],
+            |row| row.get::<_, usize>(0),
+        )?;
+    }
     for (table, ids) in swept.tables() {
         for id in ids {
             crate::state_edit::tombstone(&tx, table, *id, now, ctx)?;
@@ -199,6 +213,7 @@ pub fn forget(
     Ok(Forgotten {
         records,
         remaining,
+        kept,
         people: swept.people.len(),
         projects: swept.projects.len(),
         commitments: swept.commitments.len(),

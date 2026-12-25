@@ -41,7 +41,8 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 
 - `shogun access <client> own` on a store nothing had used yet failed and blamed an older server.
 - Deleting by time removed every commitment and open loop entered directly (`state.create`), however
-  old. Now only those entered in the deleted period go.
+  old, and what the user had corrected when its source was deleted. Now such rows go only when they
+  were made in the deleted period.
 - Deleting by time failed as a whole, removing nothing, on a store with relations imported from an
   export. It also left relations and contradiction flags naming rows that were gone.
 - **Codex 0.180 could not use the server.** It starts with `server/discover` (MCP 2026-07-28) and the

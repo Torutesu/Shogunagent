@@ -172,6 +172,7 @@ pub fn forgotten_json(done: &Forgotten) -> Value {
         "commitments": done.commitments,
         "open_loops": done.open_loops,
         "summaries": done.summaries,
+        "kept_edited": done.kept,
     })
 }
 

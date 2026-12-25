@@ -1115,7 +1115,7 @@ pub fn delete_since(conn: &mut Connection, cutoff_ts: i64) -> Result<DeleteRepor
         [],
     )?;
 
-    let swept = sweep_state(&tx, &candidates)?;
+    let swept = sweep_state(&tx, &candidates, cutoff_ts)?;
     settle_event_ids(&tx)?;
 
     let search_documents_after: usize = tx.query_row(
@@ -1210,14 +1210,16 @@ pub(crate) fn supported_by(tx: &Connection, event_ids: &str) -> Result<SweptStat
 }
 
 /// Orphan sweep: remove the rows among `candidates` that no evidence supports any more, with their
-/// index entries and whatever else names them by id.
-pub(crate) fn sweep_state(tx: &Connection, candidates: &SweptState) -> Result<SweptState, rusqlite::Error> {
+/// index entries and whatever else names them by id. A row the user pinned or edited supports itself
+/// ([`crate::state::supported_provenance`]) and stays, unless it was made at or after `since`.
+pub(crate) fn sweep_state(tx: &Connection, candidates: &SweptState, since: i64) -> Result<SweptState, rusqlite::Error> {
     let orphans = |table: &str, ids: &[i64]| -> Result<Vec<i64>, rusqlite::Error> {
         tx.prepare(&format!(
             "SELECT id FROM {table} WHERE id IN (SELECT value FROM json_each(?1))
+                AND (created_at >= ?2 OR (user_pinned = 0 AND user_edited_at IS NULL))
                 AND id NOT IN (SELECT state_id FROM state_provenance WHERE state_table = '{table}') ORDER BY id"
         ))?
-        .query_map([serde_json::json!(ids).to_string()], |row| row.get(0))?
+        .query_map(rusqlite::params![serde_json::json!(ids).to_string(), since], |row| row.get(0))?
         .collect()
     };
     let swept = SweptState {
@@ -1347,6 +1349,26 @@ mod tests {
         let done = crate::forget::forget(&mut conn, &which, 60, &crate::actor::current_write()).unwrap();
         assert_eq!((done.people, done.commitments), (1, 1), "Alice and the report came from the record");
         assert_eq!(left(&conn), [old]);
+    }
+
+    /// A row the user corrected is theirs, wherever it first came from.
+    #[test]
+    fn what_the_user_edited_stays_and_is_counted() {
+        for pinned in ["user_pinned = 1", "user_edited_at = 5"] {
+            let which = crate::forget::Selection { ids: vec![1], ..Default::default() };
+            let ctx = crate::actor::current_write();
+            let mut conn = crate::open_in_memory().unwrap();
+            seed(&mut conn);
+            conn.execute(&format!("UPDATE commitments SET {pinned}"), []).unwrap();
+            let done = crate::forget::forget(&mut conn, &which, 60, &ctx).unwrap();
+            assert_eq!((done.people, done.commitments, done.kept), (1, 0, 1), "{pinned}");
+
+            let mut conn = crate::open_in_memory().unwrap();
+            seed(&mut conn);
+            // The report was made at 1: its record is deleted at 1 as well, so only an older row stays.
+            conn.execute(&format!("UPDATE commitments SET {pinned}, created_at = 0"), []).unwrap();
+            assert_eq!(delete_since(&mut conn, 1).unwrap().commitments, 0, "{pinned}");
+        }
     }
 
     #[test]
