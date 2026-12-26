@@ -39,6 +39,8 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 
 ### Fixed
 
+- Model downloads failed behind a proxy with its own certificate authority. `SSL_CERT_FILE` now names
+  it, and a failed download says why.
 - With a local search model, a new record could take a minute to be found by meaning. The server now
   looks for new ones every 5 seconds, less often on a store that is slow to look through.
 - `shogun access <client> own` on a store nothing had used yet failed and blamed an older server.

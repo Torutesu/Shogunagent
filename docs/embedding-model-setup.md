@@ -70,6 +70,10 @@ arm64. The archive and the library in it are pinned by SHA-256 in
 is loaded once to check it. `ORT_DYLIB_PATH` wins and stops the download; a fetched library comes
 before any in the usual system directories. Without one that loads, search stays lexical.
 
+Behind a proxy that re-signs traffic (`invalid peer certificate: UnknownIssuer`), name its authority
+as for curl: `SSL_CERT_FILE=/path/to/ca.pem shogun models fetch`. The files are still checked against
+the pinned hashes.
+
 `models list` states per model: `installed` / `not installed` (pinned), `unpinned` /
 `hand-placed` (placeholder pins), `manual` (no files listed).
 
