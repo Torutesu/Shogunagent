@@ -72,6 +72,7 @@ def main():
             demo(home, tmp)
             clients(home)
             access(home)
+            forgetting(home)
             automatic(home)
             lifecycle(home, tmp)
         finally:
@@ -143,6 +144,12 @@ def clients(home):
     home.run("disconnect", "cursor")
     check("disconnect puts the settings back", json.loads(config.read_text()) == before)
 
+    fresh = dict(home.env, SHOGUN_HOME=str(home.home / "fresh"))
+    first = subprocess.run([str(SHOGUN), "access", "cursor", "own"], env=fresh, capture_output=True, text=True, timeout=60)
+    subprocess.run([str(SHOGUN), "stop"], env=fresh, capture_output=True, timeout=60)
+    check("a limit can be set before anything is saved", "cursor          reads only what it saved" in first.stdout,
+          first.stdout + first.stderr)
+
 
 def access(home):
     def ask(client, tool, arguments):
@@ -173,6 +180,26 @@ def access(home):
     check("lifting it restores everything", "Tamsin" in ask("cursor", "memory.recall", heron))
     wrong = home.run("access", "cursor", "codx")
     check("a typo changes nothing and says so", wrong.returncode == 2 and "unknown client" in wrong.stderr, wrong.stderr)
+
+
+def forgetting(home):
+    home.run("ingest", json.dumps({"source": "cli", "actor": "agent:cli", "idempotency_key": "f1",
+                                   "events": [{"content": "The Plover password hint is\u001b[2J marimba."}]}))
+    listed = home.run("records", "--by", "cli")
+    line = next((line for line in listed.stdout.splitlines() if "Plover" in line), "")
+    check("records shows what is stored, and its text cannot drive the terminal",
+          "cli: The Plover" in line and "\x1b" not in listed.stdout, listed.stdout + listed.stderr)
+    record = line.split()[0] if line else "0"
+    asked = home.run("forget", record)
+    check("forget shows the record and removes nothing without a yes",
+          asked.returncode == 1 and "Plover" in asked.stdout and "Add --yes to remove 1 record" in asked.stderr
+          and "marimba" in home.run("recall", "Plover").stdout, asked.stdout + asked.stderr)
+    done = home.run("forget", record, "--yes")
+    check("forget removes it from every answer", done.returncode == 0 and "Removed 1 record" in done.stdout
+          and "marimba" not in home.run("recall", "Plover").stdout and "marimba" not in home.run("search", "marimba").stdout
+          and "Osprey" in home.run("recall", "Osprey deadline").stdout, done.stdout + done.stderr)
+    typo = home.run("forget", "--bye", "codex", "--yes")
+    check("forget refuses what it does not understand", typo.returncode == 2 and "--bye" in typo.stderr, typo.stderr)
 
 
 def automatic(home):

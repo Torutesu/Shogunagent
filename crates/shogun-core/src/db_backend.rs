@@ -2588,6 +2588,18 @@ impl MemoryBackend for DbBackend {
         self.db.acl(operation, by)
     }
 
+    fn records(
+        &self,
+        which: &shogun_memory::forget::Selection,
+        limit: usize,
+    ) -> Result<(usize, Vec<shogun_memory::forget::Record>), String> {
+        self.db.records(which, limit)
+    }
+
+    fn forget_records(&self, which: &shogun_memory::forget::Selection, by: &str) -> Result<shogun_memory::forget::Forgotten, String> {
+        self.db.forget_records(which, by)
+    }
+
     fn read_limit(&self, actor: &shogun_memory::actor::Actor) -> Result<Option<shogun_memory::actor::ReadLimit>, String> {
         self.db.read_limit(actor)
     }

@@ -51,6 +51,8 @@ shogun connect codex --auto
 
 ターミナルからも使えます：`shogun recall "Kestrel deadline"`。
 
+保存された内容は `shogun records` で確認でき、`shogun forget 42`、`--last 2h`、`--by cursor` などで消せます。消す前に対象を表示して確認します。その記録だけから作られた情報も一緒に消えます。
+
 **つなぐ前に知っておくこと。** ストアは暗号化され、手元から出ません。ただし、エージェントがそこから読んだ内容は、ほかの文脈と同じように、そのエージェントのモデル提供元へ送られます。つないだクライアントは、制限しないかぎりストア全体を読めます。`shogun access cursor own` で、Cursor が読めるのは自分で保存したものだけになります。`shogun access cursor codex` なら、Codex が保存したものも読めます。`shogun access` で一覧を確認できます。制限がかかるのは ShogunAgent を通した読み取りです。あなたの権限でコマンドを実行したりファイルを読んだりできるエージェントを、閉じ込めるものではありません。`~/.shogunagent/db.key` は必ずバックアップしてください。ほかの方法でストアを開くことはできません。
 
 ## 答えられること、答えられないこと
@@ -150,7 +152,7 @@ cargo run --locked -p shogun-core --features daemon-server --example maya_handof
 
 - 公開のホスト型アクセス、本番の中継処理、コネクタの OAuth、課金、外部への送信は、それぞれ運用者による確認が必要です。ソースにある決済レールはスタブです。
 - サイトの新しいクイックスタートは、直近の公開環境の確認で 404 を返しました。デプロイが確認できるまでは、この README とリポジトリ内の手順を使ってください。
-- モデルの出力は、根拠のない引用や形式の崩れで拒否されることがあります。検索は語の一致で行います。言い換えた質問や別の言語の記録も探すには、`shogun models fetch --model multilingual-e5-small` を実行します（470 MB。ONNX Runtime が必要です。[設定と測定結果](docs/embedding-model-setup.md)）。
+- モデルの出力は、根拠のない引用や形式の崩れで拒否されることがあります。検索は語の一致で行います。言い換えた質問や別の言語の記録も探すには、`shogun models fetch --model multilingual-e5-small` を実行します（実行に必要な ONNX Runtime と合わせて約 490 MB。[設定と測定結果](docs/embedding-model-setup.md)）。
 - 公開した Linux の成果物は、Windows や macOS のバイナリの対応を示すものではありません。プラットフォームごとのクライアントの動きは、使うマシンで確認が必要です。
 
 ## プロジェクトの方向性

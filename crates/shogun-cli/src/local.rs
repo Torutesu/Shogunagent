@@ -1,5 +1,5 @@
 //! The user's own local server: `shogun demo`, `start`, `stop`, `connect`, `disconnect`, `access`,
-//! `mcp` and `hook` ([`crate::hook`]).
+//! `records`, `forget`, `mcp` and `hook` ([`crate::hook`]).
 //!
 //! One encrypted store under `~/.shogunagent`, one `shogun-api` on loopback, one token per
 //! connected client so every write says who made it. Nothing here calls a model, opens an account
@@ -30,13 +30,13 @@ use shogun_mcp::toolsets::Toolsets;
 
 use crate::http;
 
-pub const VERBS: &[&str] = &["demo", "start", "stop", "connect", "disconnect", "access", "mcp", "hook"];
+pub const VERBS: &[&str] = &["demo", "start", "stop", "connect", "disconnect", "access", "records", "forget", "mcp", "hook"];
 /// Clients `connect` can set up, each with its own token (its writes carry its name).
 pub const CONNECTABLE: &[&str] = &["claude-code", "codex", "cursor", "claude-desktop"];
 /// Every token in the store: the connectable clients, any other MCP client, and this CLI.
 const CLIENTS: &[&str] = &["claude-code", "codex", "cursor", "claude-desktop", "other", "cli"];
 const PRINCIPAL: &str = "local";
-/// The operator's credential: only `shogun access` uses it, never a client.
+/// The operator's credential: `shogun access`, `records` and `forget` use it, never a client.
 const ADMIN_TOKEN: &str = "admin.token";
 /// Tried first, so the address stays the same between starts; any free port when it is taken.
 const PREFERRED_PORT: u16 = 7465;
@@ -57,6 +57,8 @@ pub fn run(args: &[String]) -> ExitCode {
             Verb::Connect { client, print, auto } => connect(client, print, auto),
             Verb::Disconnect { client } => disconnect(client),
             Verb::Access(change) => access(change),
+            Verb::Records(asked) => records(&asked),
+            Verb::Forget { asked, yes } => forget(&asked, yes),
             Verb::Mcp { client, tools } => mcp(client, &tools),
             // A hook never fails the turn it runs in: whatever goes wrong, the prompt goes on.
             Verb::Hook(client) => {
@@ -87,6 +89,9 @@ enum Verb {
     Disconnect { client: &'static str },
     /// `None` lists what each client may read; writers `None` lifts the client's limit.
     Access(Option<(&'static str, Option<Vec<&'static str>>)>),
+    /// What is stored: the body of `/v1/records/list`.
+    Records(Value),
+    Forget { asked: Value, yes: bool },
     Mcp { client: &'static str, tools: Toolsets },
     Hook(String),
 }
@@ -144,6 +149,17 @@ fn parse(args: &[String]) -> Outcome<Verb> {
             Ok(Verb::Access(Some((client, writers))))
         }
         ["access", ..] => Err("expected `shogun access`, or `shogun access <client> own | all | <client>,<client>`".into()),
+        ["records", rest @ ..] => Ok(Verb::Records(selection(rest, now_ms())?)),
+        ["forget", rest @ ..] => {
+            let picks: Vec<&str> = rest.iter().copied().filter(|word| *word != "--yes").collect();
+            if picks.is_empty() {
+                return Err("forget what? Give record ids from `shogun records`, or --last, --by or --app".into());
+            }
+            if picks.contains(&"--limit") {
+                return Err("--limit only shortens the list of `shogun records`; forget takes everything it selects".into());
+            }
+            Ok(Verb::Forget { asked: selection(&picks, now_ms())?, yes: picks.len() < rest.len() })
+        }
         // Never a usage error: exit 2 from a hook would block the user's prompt.
         ["hook", rest @ ..] => Ok(Verb::Hook(rest.first().copied().unwrap_or_default().to_string())),
         ["mcp", flags @ ..] => {
@@ -165,6 +181,53 @@ fn parse(args: &[String]) -> Outcome<Verb> {
         [verb, ..] => Err(format!("unexpected arguments after `{verb}` (see `shogun help`)")),
         [] => Err("missing command".into()),
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// `90m`, `2h`, `3d` in milliseconds.
+fn span_ms(text: &str) -> Option<i64> {
+    let unit = match text.chars().last()? {
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
+        _ => return None,
+    };
+    text[..text.len() - 1].parse::<i64>().ok().filter(|n| *n > 0)?.checked_mul(unit)
+}
+
+/// `[<id>…] [--last 2h] [--by <client>] [--app <name>] [--limit N]` as a `/v1/records` body.
+fn selection(words: &[&str], now: i64) -> Outcome<Value> {
+    let mut asked = json!({ "principal": PRINCIPAL });
+    let mut ids: Vec<i64> = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if let Some(id) = word.parse::<i64>().ok().filter(|id| *id > 0) {
+            ids.push(id);
+            continue;
+        }
+        if !matches!(*word, "--last" | "--by" | "--app" | "--limit") {
+            return Err(format!("`{word}` is neither a record id nor one of --last, --by, --app, --limit"));
+        }
+        let value = words.next().filter(|value| !value.starts_with("--")).ok_or_else(|| format!("{word} needs a value"))?;
+        let (key, value) = match *word {
+            "--last" => ("from_ms", json!(now.saturating_sub(span_ms(value).ok_or("--last takes minutes, hours or days: 90m, 2h, 3d")?))),
+            "--by" => ("writer", json!(if value.contains(':') { *value } else { known(value, CLIENTS)? })),
+            "--app" => ("app", json!(value)),
+            _ => ("limit", json!(value.parse::<u64>().ok().filter(|n| (1..=200).contains(n)).ok_or("--limit takes 1 to 200")?)),
+        };
+        asked[key] = value;
+    }
+    if !ids.is_empty() {
+        asked["ids"] = json!(ids);
+    }
+    Ok(asked)
 }
 
 /// The store's folder: `SHOGUN_HOME`, else `~/.shogunagent`.
@@ -626,7 +689,7 @@ fn access(change: Option<(&'static str, Option<Vec<&'static str>>)>) -> Outcome<
         Some((client, writers)) => {
             let writers = writers.as_ref().map_or_else(|| json!("all"), |writers| json!(writers));
             let body = json!({ "principal": PRINCIPAL, "agent": client, "writers": writers }).to_string();
-            http::request(port, "POST", "/v1/acl/limit", Some(&store.secret(ADMIN_TOKEN)?), Some(&body)).map_err(unreachable)?
+            operator_post(&store, port, "/v1/acl/limit", &body)?
         }
     };
     let value: Value = serde_json::from_str(&reply.body).unwrap_or(Value::Null);
@@ -673,6 +736,165 @@ fn access_lines(limits: &Value) -> Vec<String> {
             format!("{client:<16}reads {readable}")
         })
         .collect()
+}
+
+// --- records ---------------------------------------------------------------------------------
+
+/// Ask the local server as its operator. The operator never creates a store, and a new one has no
+/// file until a client first uses it, so that first use is made here.
+fn operator_post(store: &Store, port: u16, path: &str, body: &str) -> Outcome<http::HttpResponse> {
+    let unreachable = |e: std::io::Error| format!("cannot reach the local server: {}", e.kind());
+    let admin = store.secret(ADMIN_TOKEN)?;
+    let reply = http::request(port, "POST", path, Some(&admin), Some(body)).map_err(unreachable)?;
+    if reply.status != 404 || !reply.body.contains("principal_not_found") {
+        return Ok(reply);
+    }
+    http::request(port, "GET", "/v1/acl", Some(&store.secret(&token_file("cli"))?), None).map_err(unreachable)?;
+    http::request(port, "POST", path, Some(&admin), Some(body)).map_err(unreachable)
+}
+
+fn as_operator(store: &Store, path: &str, body: &Value) -> Outcome<Value> {
+    let port = store.ensure_running()?;
+    let reply = operator_post(store, port, path, &body.to_string())?;
+    let value: Value = serde_json::from_str(&reply.body).unwrap_or(Value::Null);
+    match reply.status {
+        200 => Ok(value),
+        401 | 403 | 404 => Err("the running server is from an older version. Run `shogun stop`, then this command again".into()),
+        status => Err(format!("the server answered HTTP {status}: {}", value["message"].as_str().unwrap_or("no reason given"))),
+    }
+}
+
+fn records(asked: &Value) -> Outcome<()> {
+    let found = as_operator(&Store::home()?, "/v1/records/list", asked)?;
+    let whole = asked["ids"].is_array();
+    let page = found["records"].as_array().cloned().unwrap_or_default();
+    for record in &page {
+        println!("{}", record_line(record, now_ms(), if whole { usize::MAX } else { 100 }));
+    }
+    let total = found["total"].as_u64().unwrap_or(0);
+    match total {
+        0 => println!("No records match."),
+        _ if whole => {}
+        _ => println!("\n{} of {total}, newest first. `shogun records <id>` shows one whole, `shogun forget <id>` removes it.", page.len()),
+    }
+    Ok(())
+}
+
+/// One record on one line. Its text came from screens and other programs, so nothing in it may
+/// drive the terminal.
+fn record_line(record: &Value, now: i64, width: usize) -> String {
+    let plain = |text: &str| -> String {
+        let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let spaced: String = text.chars().map(|c| if hidden(c) { ' ' } else { c }).collect();
+        spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let field = |key: &str| record[key].as_str().map(plain).filter(|text| !text.is_empty());
+    let text = field("text").unwrap_or_default();
+    let mut shown: String = text.chars().take(width).collect();
+    if shown.len() < text.len() || record["truncated"] == true {
+        shown.push('…');
+    }
+    let writer = field("writer").map_or_else(|| "you".into(), |w| w.strip_prefix("agent:").map_or(w.clone(), String::from));
+    // `agent` is every client's source; the writer already says which.
+    let place = field("app").or_else(|| field("source").filter(|source| source != "agent"));
+    let place = place.map(|place| format!(", {place}")).unwrap_or_default();
+    let age = age(now.saturating_sub(record["ts"].as_i64().unwrap_or(now)));
+    format!("{:>6}  {age:<8}  {writer}{place}: {shown}", record["id"].as_i64().unwrap_or(0))
+}
+
+fn age(ms: i64) -> String {
+    match ms / 60_000 {
+        ..=0 => "now".into(),
+        minutes @ 1..=59 => format!("{minutes}m ago"),
+        minutes @ 60..=1439 => format!("{}h ago", minutes / 60),
+        minutes => format!("{}d ago", minutes / 1440),
+    }
+}
+
+fn forget(asked: &Value, yes: bool) -> Outcome<()> {
+    let store = Store::home()?;
+    let mut preview = asked.clone();
+    preview["limit"] = json!(5);
+    let found = as_operator(&store, "/v1/records/list", &preview)?;
+    let total = found["total"].as_u64().unwrap_or(0);
+    if total == 0 {
+        println!("No records match. Nothing was removed.");
+        return Ok(());
+    }
+    let page = found["records"].as_array().cloned().unwrap_or_default();
+    for record in &page {
+        println!("{}", record_line(record, now_ms(), 100));
+    }
+    let more = total.saturating_sub(page.len() as u64);
+    if more > 0 {
+        println!("        and {more} more");
+    }
+    if !yes {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return Err(format!("nothing was removed. Add --yes to remove {}", counted(total, "record")));
+        }
+        print!("\nRemove {} for good, with what was derived only from them? [y/N] ", counted(total, "record"));
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("Nothing was removed.");
+            return Ok(());
+        }
+    }
+    // In parts, so whatever else uses the store waits for one part at most.
+    let (mut done, mut kept) = (json!({}), 0);
+    loop {
+        let part = as_operator(&store, "/v1/records/forget", asked).map_err(|why| match done["records"].as_u64() {
+            Some(n) if n > 0 => format!("{} removed, then: {why}. The same command goes on from there", counted(n, "record")),
+            _ => why,
+        })?;
+        for (key, _) in REMOVED {
+            done[key] = json!(done[key].as_u64().unwrap_or(0) + part[key].as_u64().unwrap_or(0));
+        }
+        kept += part["kept_edited"].as_u64().unwrap_or(0);
+        if part["remaining"].as_u64().unwrap_or(0) == 0 || part["records"].as_u64().unwrap_or(0) == 0 {
+            break;
+        }
+        // A short pause lets whoever is waiting for the store go first.
+        std::thread::sleep(Duration::from_millis(20));
+        let gone = done["records"].as_u64().unwrap_or(0);
+        if gone.is_multiple_of(2_000) {
+            eprintln!("{gone} of {total} removed");
+        }
+    }
+    println!("{}", forgotten_line(&done));
+    if kept > 0 {
+        println!("Kept {} from those records that you had edited or pinned (`shogun state delete` removes such an entry).", counted(kept, "entry"));
+    }
+    println!("Not affected: notes and commitments entered directly, exports, backups, and what a client already sent to its model.");
+    Ok(())
+}
+
+fn counted(n: u64, what: &str) -> String {
+    let plural = match (n, what) {
+        (1, one) => one.to_string(),
+        (_, "person") => "people".into(),
+        (_, "summary") => "summaries".into(),
+        (_, "entry") => "entries".into(),
+        (_, one) => format!("{one}s"),
+    };
+    format!("{n} {plural}")
+}
+
+/// What a deletion counts, and the word for one of each.
+const REMOVED: [(&str, &str); 6] = [
+    ("records", "record"), ("people", "person"), ("projects", "project"),
+    ("commitments", "commitment"), ("open_loops", "open loop"), ("summaries", "summary"),
+];
+
+fn forgotten_line(done: &Value) -> String {
+    let parts: Vec<String> = REMOVED
+        .iter()
+        .filter_map(|(key, what)| done[*key].as_u64().filter(|n| *n > 0 || *key == "records").map(|n| counted(n, what)))
+        .collect();
+    format!("Removed {}.", parts.join(", "))
 }
 
 // --- connect ---------------------------------------------------------------------------------

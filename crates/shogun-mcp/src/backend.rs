@@ -760,6 +760,21 @@ pub trait MemoryBackend: Send + Sync {
         Err("acl_unavailable".to_string())
     }
 
+    /// `records.list`: how many records match, and the newest `limit` of them. Its faces are the
+    /// owner's only.
+    fn records(
+        &self,
+        _which: &shogun_memory::forget::Selection,
+        _limit: usize,
+    ) -> Result<(usize, Vec<shogun_memory::forget::Record>), String> {
+        Err("records_unavailable".to_string())
+    }
+
+    /// `records.forget`: remove the records that match with what only they support, for `by`.
+    fn forget_records(&self, _which: &shogun_memory::forget::Selection, _by: &str) -> Result<shogun_memory::forget::Forgotten, String> {
+        Err("records_unavailable".to_string())
+    }
+
     /// The writers `actor` is limited to on this principal's store (V109); `None` for no limit. A
     /// face asks before every call and refuses the call when this fails.
     fn read_limit(&self, _actor: &shogun_memory::actor::Actor) -> Result<Option<shogun_memory::actor::ReadLimit>, String> {
@@ -891,6 +906,16 @@ impl<T: MemoryBackend + ?Sized> MemoryBackend for std::sync::Arc<T> {
     }
     fn acl(&self, operation: &crate::governance_api::AclOperation, by: &str) -> Result<serde_json::Value, String> {
         (**self).acl(operation, by)
+    }
+    fn records(
+        &self,
+        which: &shogun_memory::forget::Selection,
+        limit: usize,
+    ) -> Result<(usize, Vec<shogun_memory::forget::Record>), String> {
+        (**self).records(which, limit)
+    }
+    fn forget_records(&self, which: &shogun_memory::forget::Selection, by: &str) -> Result<shogun_memory::forget::Forgotten, String> {
+        (**self).forget_records(which, by)
     }
     fn read_limit(&self, actor: &shogun_memory::actor::Actor) -> Result<Option<shogun_memory::actor::ReadLimit>, String> {
         (**self).read_limit(actor)

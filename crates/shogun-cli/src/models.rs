@@ -2,7 +2,7 @@
 //!
 //! Runs locally, like `principal import`: no server, no token. `list`, `path` and `verify` read
 //! the model table and the files on disk; `fetch` is the **only** command anywhere that downloads
-//! a model. It needs a CLI built with `--features embed-local` (the traced egress lives in
+//! a model, and with `runtime` the only one that downloads the ONNX Runtime it needs. Both need a CLI built with `--features embed-local` (the traced egress lives in
 //! `shogun-core`); without it, it says so and does nothing.
 
 use std::process::ExitCode;
@@ -17,6 +17,7 @@ pub enum ModelsCommand {
     Path,
     Fetch { model: Option<String> },
     Verify { model: Option<String> },
+    Runtime,
 }
 
 pub const USAGE: &str = "\
@@ -24,14 +25,17 @@ shogun models list               Known local embedding models (default marked *)
                                  is installed under the models dir
 shogun models path               The models dir (SHOGUN_MODELS_DIR, else the user data dir)
 shogun models fetch [--model M]  Download the pinned model files (default: the default model),
-                                 checking each SHA-256. The only command that downloads a model;
+                                 and the ONNX Runtime it needs, checking each SHA-256.
+                                 The only command that downloads a model;
                                  needs a CLI built with --features embed-local. Refuses a model
                                  listed as unpinned (docs/embedding-model-setup.md)
+shogun models runtime            Download the pinned ONNX Runtime alone (Microsoft's release) and
+                                 check that it loads; skipped when ORT_DYLIB_PATH names one
 shogun models verify [--model M] Check installed files against their pinned SHA-256";
 
 /// Parse the words after `models`.
 pub fn parse(args: &[String]) -> Result<ModelsCommand, String> {
-    let (verb, rest) = args.split_first().ok_or("models needs list, path, fetch or verify")?;
+    let (verb, rest) = args.split_first().ok_or("models needs list, path, fetch, runtime or verify")?;
     let model = match rest {
         [] => None,
         [flag, value] if flag == "--model" => Some(value.clone()),
@@ -41,6 +45,7 @@ pub fn parse(args: &[String]) -> Result<ModelsCommand, String> {
         ("list", None) => Ok(ModelsCommand::List),
         ("path", None) => Ok(ModelsCommand::Path),
         ("fetch", model) => Ok(ModelsCommand::Fetch { model }),
+        ("runtime", None) => Ok(ModelsCommand::Runtime),
         ("verify", model) => Ok(ModelsCommand::Verify { model }),
         (other, _) => Err(format!("unknown models command {other:?}")),
     }
@@ -99,6 +104,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        ModelsCommand::Runtime => match runtime(&root) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("error: {why}");
+                ExitCode::from(1)
+            }
+        },
         ModelsCommand::Fetch { model } => match spec(model.as_deref()) {
             Ok(spec) => fetch(&root, spec),
             Err(e) => {
@@ -107,6 +119,24 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         },
     }
+}
+
+/// Get the ONNX Runtime unless the user chose one, and load it.
+#[cfg(feature = "embed-local")]
+fn runtime(root: &std::path::Path) -> Result<(), String> {
+    let fetched = shogun_core::embed_models::fetch_runtime(root, &shogun_core::embed_models::OperatorTrace);
+    // One that is installed will do where none can be fetched.
+    shogun_core::embed_models::runtime(root).map_err(|why| fetched.as_ref().err().unwrap_or(&why).clone())?;
+    match fetched {
+        Ok(Some(path)) => println!("ONNX Runtime ready in {}", path.display()),
+        _ => println!("ONNX Runtime ready (the one already on this machine)"),
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "embed-local"))]
+fn runtime(_root: &std::path::Path) -> Result<(), String> {
+    Err("this `shogun` was built without `embed-local`, so it has no use for the ONNX Runtime".into())
 }
 
 #[cfg(feature = "embed-local")]
@@ -120,8 +150,9 @@ fn fetch(root: &std::path::Path, spec: &'static ModelSpec) -> ExitCode {
                 report.downloaded.len(),
                 report.kept.len()
             );
-            if let Err(why) = shogun_core::embed_models::runtime() {
-                println!("One thing is missing before search can use it: {why}");
+            if let Err(why) = runtime(root) {
+                eprintln!("error: the model is ready, but not the ONNX Runtime it needs: {why}. Then run this again");
+                return ExitCode::from(1);
             }
             if shogun_core::embed_models::configured_spec(root).is_ok_and(|used| used.name != spec.name) {
                 println!("Another model is in use. To change to this one, set SHOGUN_EMBED_MODEL={} for the next `shogun start`, which remembers it.", spec.name);
@@ -157,6 +188,7 @@ mod tests {
     #[test]
     fn parses_every_verb() {
         assert_eq!(parse(&args(&["list"])), Ok(ModelsCommand::List));
+        assert_eq!(parse(&args(&["runtime"])), Ok(ModelsCommand::Runtime));
         assert_eq!(parse(&args(&["path"])), Ok(ModelsCommand::Path));
         assert_eq!(parse(&args(&["fetch"])), Ok(ModelsCommand::Fetch { model: None }));
         assert_eq!(

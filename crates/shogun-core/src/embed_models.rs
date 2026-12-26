@@ -1,7 +1,7 @@
 //! The local embedding model on a server (E24): where its files live, how an operator fetches
 //! them, and how a process loads them.
 //!
-//! **Nothing downloads at run time.** The only download is `shogun models fetch` (CLI, built with
+//! **Nothing downloads at run time.** The only downloads are `shogun models fetch` and `runtime` (CLI, built with
 //! `embed-local`), an explicit operator step: it pulls the pinned files of a
 //! [`shogun_memory::embed::ModelSpec`] from its repository at its pinned commit through the traced
 //! egress ([`crate::model_asset`]), checks each SHA-256, and moves them into place. A process that
@@ -21,9 +21,14 @@
 use std::path::{Path, PathBuf};
 
 use shogun_memory::embed::{model_spec, ModelSpec, DEFAULT_MODEL, MODELS};
+#[cfg(feature = "embed-local")]
+use shogun_memory::embed_onnx::{RuntimePin, RUNTIME, RUNTIME_VERSION};
 
 /// Overrides the models directory.
 pub const MODELS_DIR_VAR: &str = "SHOGUN_MODELS_DIR";
+/// Names the ONNX Runtime library to load; wins over a fetched one.
+#[cfg(feature = "embed-local")]
+pub const RUNTIME_VAR: &str = "ORT_DYLIB_PATH";
 /// Picks the model by name (`nomic-embed-text-v1.5`, `multilingual-e5-small`); unset = the default,
 /// or the one that is installed when the default is not.
 pub const MODEL_VAR: &str = "SHOGUN_EMBED_MODEL";
@@ -36,6 +41,18 @@ pub fn models_dir() -> PathBuf {
     dirs::data_local_dir()
         .map(|dir| dir.join("shogun").join("models"))
         .unwrap_or_else(|| PathBuf::from("models"))
+}
+
+/// Where [`fetch_runtime`] puts the library: beside the models it runs.
+#[cfg(feature = "embed-local")]
+pub fn runtime_path(root: &Path, pin: &RuntimePin) -> PathBuf {
+    root.join(format!("onnxruntime-{RUNTIME_VERSION}")).join(pin.library)
+}
+
+/// Whether the user chose a library themselves.
+#[cfg(feature = "embed-local")]
+fn runtime_chosen() -> bool {
+    std::env::var_os(RUNTIME_VAR).is_some_and(|path| !path.is_empty())
 }
 
 /// The configured model: `SHOGUN_EMBED_MODEL` when it names a known model, else the default, else
@@ -174,6 +191,56 @@ pub fn fetch(
     Ok(report)
 }
 
+/// Get the pinned ONNX Runtime into `<root>/onnxruntime-<version>/`, unless it is there with the
+/// pinned hash. The archive and the library taken out of it are both checked before the library
+/// has its name, so a server never loads anything else. `Ok(None)`: `ORT_DYLIB_PATH` names one.
+#[cfg(feature = "embed-local")]
+pub fn fetch_runtime(root: &Path, trace: &dyn crate::llm::traceability::TraceabilitySink) -> Result<Option<PathBuf>, String> {
+    if runtime_chosen() {
+        return Ok(None);
+    }
+    let pin = RUNTIME.ok_or("no ONNX Runtime is published for this platform; set ORT_DYLIB_PATH to a 1.22 build")?;
+    let dest = runtime_path(root, &pin);
+    if sha256_file(&dest).is_ok_and(|got| got == pin.library_sha256) {
+        return Ok(Some(dest));
+    }
+    let dir = dest.parent().unwrap_or(root);
+    std::fs::create_dir_all(dir).map_err(|_| "cannot create the models directory".to_string())?;
+    // Named by process: two fetches at once must not write into one file.
+    let part = |what: &str| dir.join(format!(".{what}.{}.part", std::process::id()));
+    let (tmp, archive, library) = (part("download"), part("archive"), part("library"));
+    let url = format!("https://github.com/microsoft/onnxruntime/releases/download/v{RUNTIME_VERSION}/{}.tgz", pin.archive);
+    let result = crate::model_asset::download_verified(&url, &tmp, &archive, Some(pin.archive_sha256), trace)
+        .map(drop)
+        .and_then(|()| unpack(&archive, &pin, &library))
+        .and_then(|()| std::fs::rename(&library, &dest).map_err(|e| format!("rename into place: {}", e.kind())));
+    for left in [&tmp, &archive, &library] {
+        let _ = std::fs::remove_file(left);
+    }
+    result.map(|()| Some(dest)).map_err(|why| format!("ONNX Runtime: {why}"))
+}
+
+/// Write the one library out of the verified archive to `to`, and check it. `tar` writes to our own
+/// file, so nothing in the archive chooses a path.
+#[cfg(feature = "embed-local")]
+fn unpack(archive: &Path, pin: &RuntimePin, to: &Path) -> Result<(), String> {
+    let file = std::fs::File::create(to).map_err(|e| format!("create the library: {}", e.kind()))?;
+    let done = std::process::Command::new("tar")
+        .arg("-xzOf")
+        .arg(archive)
+        .arg(format!("{}/lib/{}", pin.archive, pin.library))
+        .stdin(std::process::Stdio::null())
+        .stdout(file)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("`tar` is needed to unpack it: {}", e.kind()))?;
+    let got = sha256_file(to).map_err(|e| format!("read the library: {}", e.kind()))?;
+    if !done.success() || got != pin.library_sha256 {
+        return Err("the unpacked library does not match its pinned sha256".to_string());
+    }
+    Ok(())
+}
+
 /// The fetch command's traceability sink: one stderr line per request (method, host and path of a
 /// pinned public model file; nothing of any principal's).
 #[cfg(feature = "net")]
@@ -200,15 +267,25 @@ pub fn load(
             root.display()
         ));
     }
+    use_fetched_runtime(root);
     shogun_memory::embed_onnx::OnnxEmbedder::load_dir(spec, model_dir(root, spec))
         .map(|embedder| std::sync::Arc::new(embedder) as std::sync::Arc<dyn shogun_memory::embed::Embedder>)
         .map_err(|error| format!("{} failed to load: {error}", spec.name))
 }
 
-/// Whether the ONNX Runtime a model needs is on this machine; `Err` says how to get it.
+/// The library fetched under `root` before any the system has: it is the version we test with.
 #[cfg(feature = "embed-local")]
-pub fn runtime() -> Result<(), String> {
-    shogun_memory::embed_onnx::runtime_available()
+fn use_fetched_runtime(root: &Path) {
+    if let Some(path) = RUNTIME.map(|pin| runtime_path(root, &pin)).filter(|path| !runtime_chosen() && path.is_file()) {
+        std::env::set_var(RUNTIME_VAR, path);
+    }
+}
+
+/// Load the ONNX Runtime a model under `root` would run on; `Err` says how to get one.
+#[cfg(feature = "embed-local")]
+pub fn runtime(root: &Path) -> Result<(), String> {
+    use_fetched_runtime(root);
+    shogun_memory::embed_onnx::ensure_runtime()
 }
 
 /// The embedder a server process should attach, if any, with a one-line reason for stderr either
@@ -314,6 +391,41 @@ mod tests {
         place(DEFAULT_MODEL);
         assert_eq!(chosen(&root).name, DEFAULT_MODEL.name);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only the pinned library comes out of an archive, whatever else is in it.
+    #[cfg(feature = "embed-local")]
+    #[test]
+    fn only_the_pinned_library_is_unpacked() {
+        let root = std::env::temp_dir().join(format!("shogun_embed_runtime_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ort/lib")).unwrap();
+        std::fs::write(root.join("ort/lib/lib.so"), b"abc").unwrap();
+        std::fs::write(root.join("ort/lib/other"), b"not wanted").unwrap();
+        let archive = root.join("ort.tgz");
+        let packed = std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&root).arg("ort").status().unwrap();
+        assert!(packed.success());
+        let good = RuntimePin {
+            archive: "ort",
+            archive_sha256: "",
+            library: "lib.so",
+            library_sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        let to = root.join("out");
+        unpack(&archive, &good, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"abc");
+        assert!(unpack(&archive, &RuntimePin { library: "other", ..good }, &to).unwrap_err().contains("pinned"));
+        assert!(unpack(&archive, &RuntimePin { library: "absent", ..good }, &to).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "embed-local")]
+    #[test]
+    fn the_runtime_pins_name_the_version_they_are_stored_under() {
+        if let Some(pin) = RUNTIME {
+            assert!(pin.archive.ends_with(RUNTIME_VERSION) && pin.library.contains(RUNTIME_VERSION));
+            assert_eq!((pin.archive_sha256.len(), pin.library_sha256.len()), (64, 64));
+        }
     }
 
     #[test]

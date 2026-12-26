@@ -53,6 +53,8 @@ shogun connect codex --auto
 
 Then use any of it from the terminal: `shogun recall "Kestrel deadline"`.
 
+See what is stored with `shogun records`, and take it back out with `shogun forget 42`, `--last 2h` or `--by cursor`. It shows what it will remove and asks first. What was derived only from those records goes too.
+
 **Know before you connect.** The store is encrypted and stays on your machine, but what an agent reads from it goes to that agent's model provider, like anything else in its context. A connected client reads the whole store until you limit it: `shogun access cursor own` leaves Cursor only what it saved, `shogun access cursor codex` adds what Codex saved, and `shogun access` lists the limits. The limit covers reads through ShogunAgent. It is not a sandbox: an agent that can run commands or read files as you can still reach the store. Back up `~/.shogunagent/db.key`: nothing else opens the store.
 
 ## What it can and cannot tell you
@@ -152,7 +154,7 @@ Known launch limits:
 
 - Public hosted access, production relay processing, connector OAuth flows, billing and external delivery need separate operator validation. The payment rail in source is a stub.
 - The website's new quickstart returned 404 during the latest public check; use this README and repository guides until deployment is verified.
-- Model output can be rejected for unsupported quotes or malformed data. Search matches words. To find reworded questions or answers in another language, run `shogun models fetch --model multilingual-e5-small` (470 MB, needs the ONNX Runtime; [setup and measurements](docs/embedding-model-setup.md)).
+- Model output can be rejected for unsupported quotes or malformed data. Search matches words. To find reworded questions or answers in another language, run `shogun models fetch --model multilingual-e5-small` (about 490 MB with the ONNX Runtime it runs on; [setup and measurements](docs/embedding-model-setup.md)).
 - Published Linux artifacts do not establish Windows or macOS binary support. Platform-specific client behavior still needs testing on the intended machine.
 
 ## Project direction

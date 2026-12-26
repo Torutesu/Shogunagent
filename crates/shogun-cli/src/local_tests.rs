@@ -179,3 +179,33 @@ fn the_bridge_lists_the_core_tools_unless_told_otherwise() {
         assert!(verb(wrong).is_err(), "{wrong:?}");
     }
 }
+
+#[test]
+fn a_selection_is_read_whole_or_refused() {
+    let read = |words: &[&str]| selection(words, 10_000_000);
+    assert_eq!(read(&["42", "7", "--last", "2h"]).unwrap(), json!({ "principal": "local", "ids": [42, 7], "from_ms": 2_800_000 }));
+    assert_eq!(read(&["--by", "codex", "--app", "Slack"]).unwrap(), json!({ "principal": "local", "writer": "codex", "app": "Slack" }));
+    for bad in [
+        &["--last"][..], &["--last", "2"], &["--last", "-2h"], &["--last", "h"], &["--last", "2時"], &["--by", "codx"], &["--by", "--app"],
+        &["-4"], &["0"], &["all"], &["--limit", "0"],
+    ] {
+        assert!(read(bad).is_err(), "{bad:?}");
+    }
+    let words = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert!(parse(&words(&["forget"])).is_err() && parse(&words(&["forget", "--yes"])).is_err());
+    assert!(parse(&words(&["forget", "--by", "codex", "--limit", "5"])).is_err());
+    assert!(matches!(parse(&words(&["forget", "--yes", "3"])), Ok(Verb::Forget { yes: true, .. })));
+    assert!(matches!(parse(&words(&["forget", "3"])), Ok(Verb::Forget { yes: false, .. })));
+}
+
+#[test]
+fn a_record_stays_on_one_line_whatever_it_says() {
+    let record = json!({ "id": 3, "ts": 0, "writer": "agent:codex", "app": null, "source": "harness",
+        "text": "one\r\ntwo\u{1b}[31m \u{202e}three", "truncated": false });
+    assert_eq!(record_line(&record, 7_200_000, 100), "     3  2h ago    codex, harness: one two [31m three");
+    assert!(record_line(&record, 0, 3).ends_with(": one…"));
+    assert_eq!(
+        forgotten_line(&json!({ "records": 1, "people": 2, "commitments": 0, "summaries": 1 })),
+        "Removed 1 record, 2 people, 1 summary."
+    );
+}

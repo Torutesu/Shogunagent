@@ -18,6 +18,9 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 - `shogun access`: limit what a connected client reads to its own records, or to those of the clients
   you name (`POST /v1/acl/limit`, `shogun acl limit`; schema V109, see docs/memory-api-mcp.md). No
   limit is set by default.
+- `shogun records` and `shogun forget`: see what is stored, and remove chosen records with what was
+  derived only from them (`POST /v1/records/list`, `/v1/records/forget`; the owner only, never a tool
+  an agent can call).
 - `install.sh`, and release builds for macOS (arm64, x86_64) and for glibc 2.35 and later.
 - `memory.recall` reports deadlines and submission formats that a source says changed
   (`revisions`), marks evidence still stating the old value (`outdated`), and reports unexplained
@@ -28,13 +31,22 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 - `--auto` also adds what the store holds about a name in the prompt ("Draft the Kestrel status
   mail"), two rows at most.
 - `shogun models fetch --model multilingual-e5-small`: optional search by meaning, in Japanese and
-  across languages too. Off until a model is fetched (docs/embedding-model-setup.md).
+  across languages too. It also gets the ONNX Runtime the model runs on. Off until a model is
+  fetched (docs/embedding-model-setup.md).
 - The guide sent to a connecting client says when to look in the store, and what a revision and a
   conflict in a recall mean.
 - `scripts/real_clients_e2e.py` drives the real Codex and Claude Code with a scripted local model.
 
 ### Fixed
 
+- With a local search model, a new record could take a minute to be found by meaning. The server now
+  looks for new ones every 5 seconds, less often on a store that is slow to look through.
+- `shogun access <client> own` on a store nothing had used yet failed and blamed an older server.
+- Deleting by time removed every commitment and open loop entered directly (`state.create`), however
+  old, and what the user had corrected when its source was deleted. Now such rows go only when they
+  were made in the deleted period.
+- Deleting by time failed as a whole, removing nothing, on a store with relations imported from an
+  export. It also left relations and contradiction flags naming rows that were gone.
 - **Codex 0.180 could not use the server.** It starts with `server/discover` (MCP 2026-07-28) and the
   reply lacked `supportedVersions` and `resultType`, so Codex dropped the server without a word in
   its normal output. The reply now follows the specification, results to such clients carry

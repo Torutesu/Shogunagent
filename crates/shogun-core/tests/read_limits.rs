@@ -204,6 +204,55 @@ fn a_limited_agent_reads_the_named_writers_and_nothing_else_on_any_tool() {
     assert!(audit.contains("\"acl.limit\""), "{audit}");
 }
 
+/// `records.list` and `records.forget` are the owner's: what goes is gone from every tool.
+#[test]
+fn the_owner_forgets_records_and_no_tool_finds_them_again() {
+    let server = Server::start("forget");
+    let gone = server.save(HIDDEN, "Kestrel deadline moved from June 18 to June 24. Reviewer is Xylophone.", "h1");
+    let kept = server.save(SHARED, "Kestrel budget approved by Tamsin.", "s1");
+    let made = server.post(HIDDEN, "/v1/state/create", &json!({ "table": "commitments", "description": "Book the Heron room" }));
+    assert!(matches!(made.status, 200 | 202), "{}", made.body);
+    assert!(server.tool(SHARED, "memory.recall", &json!({ "query": "Kestrel" })).contains("Xylophone"));
+    let ask = |token: &str, op: &str, body: Value| server.post(token, &format!("/v1/records/{op}"), &body);
+    let hidden = |extra: Value| {
+        let mut body = json!({ "principal": "local", "writer": "claude-code" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        body
+    };
+
+    for op in ["list", "forget"] {
+        assert_eq!(ask(HIDDEN, op, hidden(json!({}))).status, 403, "an agent does neither");
+        assert_eq!(ask("nobody", op, hidden(json!({}))).status, 401);
+        assert_eq!(ask(ADMIN, op, hidden(json!({ "aap": "Mail" }))).status, 400, "a typo must not widen it");
+    }
+    assert_eq!(ask(ADMIN, "forget", json!({ "principal": "local" })).status, 400, "never the whole store by omission");
+
+    let listed: Value = serde_json::from_str(&ask(ADMIN, "list", hidden(json!({}))).body).unwrap();
+    let ids: Vec<i64> = listed["records"].as_array().unwrap().iter().map(|r| r["id"].as_i64().unwrap()).collect();
+    assert!(ids.contains(&gone) && !ids.contains(&kept), "{listed}");
+    let done = ask(ADMIN, "forget", hidden(json!({})));
+    assert_eq!(done.status, 200, "{}", done.body);
+    let done: Value = serde_json::from_str(&done.body).unwrap();
+    assert_eq!(done["records"], listed["total"], "{done}");
+
+    for (name, arguments) in [
+        ("memory.recall", json!({ "query": "Kestrel" })), ("memory.search", json!({ "query": "Kestrel" })),
+        ("memory.get_context_pack", json!({ "query": "Kestrel" })), ("memory.get_events", json!({ "ids": [gone] })),
+        ("state.commitments.list", json!({})), ("state.people.list", json!({})), ("memory.changes", json!({})),
+    ] {
+        clean(name, &server.tool(SHARED, name, &arguments));
+    }
+    assert!(server.tool(SHARED, "memory.recall", &json!({ "query": "Kestrel" })).contains("Tamsin"));
+    assert!(server.get(SHARED, "/v1/audit?limit=500").body.contains("\"records.forget\""));
+    let entered = server.get(SHARED, "/v1/state/commitments").body;
+    assert!(entered.contains("Heron room"), "entered directly, not read from a record: {entered}");
+
+    // The same save again is still a repeat, not a way back in.
+    let body = json!({ "events": [{ "content": "Kestrel deadline moved from June 18 to June 24. Reviewer is Xylophone." }], "source": "harness", "actor": "codex", "idempotency_key": "h1" });
+    server.post(HIDDEN, "/v1/memory/ingest", &body);
+    clean("after a retry", &server.tool(SHARED, "memory.recall", &json!({ "query": "Kestrel" })));
+}
+
 /// Deduplication must neither lose a limited agent's save nor tell it that a hidden text exists.
 #[test]
 fn a_limited_agent_keeps_its_own_copy_of_a_text_it_may_not_read() {

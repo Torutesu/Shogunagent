@@ -218,8 +218,8 @@ check the cited event before acting on one.
 1. Build and run `shogun-context-watch` on a Mac (first link and first real AX read), then Tests 1-3
    and 6, including CPU and memory over a long run.
 2. Test 5 with a real agent (costs model fees), to measure how often it uses an outdated value.
-3. The management UI (timeline, per-source delete that also removes derived state and index rows,
-   retention).
+3. Retention by age, and a graphical view of the store. Listing and removing chosen records, with
+   derived state and index rows, is `shogun records` and `shogun forget`.
 
 ## Automatic context in Claude Code and Codex
 
