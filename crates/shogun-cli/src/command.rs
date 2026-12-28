@@ -1272,7 +1272,8 @@ COMMANDS:
                               SHOGUN_DB_KEY_<ID>)
     models list|path          Local embedding models (local; no server)
     models fetch [--model M]  Download the pinned embedding model and the ONNX Runtime it needs (the only
-                              command that downloads one; needs --features embed-local)
+                              command that downloads one; needs --features embed-local).
+                              For reworded questions or other languages: --model multilingual-e5-small
     models runtime            Download and check the pinned ONNX Runtime alone
     models verify [--model M] Check the installed model files against their pinned SHA-256
     help                      This help

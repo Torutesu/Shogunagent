@@ -112,7 +112,12 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         },
         ModelsCommand::Fetch { model } => match spec(model.as_deref()) {
-            Ok(spec) => fetch(&root, spec),
+            Ok(spec) => {
+                if model.is_none() {
+                    eprintln!("{DEFAULT_ADDS_LITTLE}");
+                }
+                fetch(&root, spec)
+            }
             Err(e) => {
                 eprintln!("error: {e}");
                 ExitCode::from(2)
@@ -120,6 +125,10 @@ pub fn run(args: &[String]) -> ExitCode {
         },
     }
 }
+
+/// Said before the default model is downloaded for someone who named none.
+const DEFAULT_ADDS_LITTLE: &str = "Note: the default model adds little to word search. For reworded questions, Japanese, or an answer in \
+     another language, use `shogun models fetch --model multilingual-e5-small`.";
 
 /// Get the ONNX Runtime unless the user chose one, and load it.
 #[cfg(feature = "embed-local")]
@@ -204,6 +213,7 @@ mod tests {
 
     #[test]
     fn the_default_spec_is_the_default_model() {
+        assert!(DEFAULT_ADDS_LITTLE.contains(shogun_memory::embed::MULTILINGUAL_E5_SMALL.name));
         assert_eq!(spec(None).unwrap().name, DEFAULT_MODEL.name);
         assert!(spec(Some("nope")).is_err());
     }

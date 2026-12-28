@@ -39,6 +39,8 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 
 ### Fixed
 
+- `shogun models fetch` without `--model` says that the default model adds little to word search, and
+  which one finds reworded questions.
 - Model downloads failed behind a proxy with its own certificate authority. `SSL_CERT_FILE` now names
   it, and a failed download says why.
 - With a local search model, a new record could take a minute to be found by meaning. The server now
