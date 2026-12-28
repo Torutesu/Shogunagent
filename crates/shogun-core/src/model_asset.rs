@@ -62,7 +62,15 @@ fn download_verified_with_timeout(
     stall_timeout: Duration,
     trace: &dyn TraceabilitySink,
 ) -> Result<u64, String> {
-    let client = reqwest::blocking::Client::builder()
+    let mut client = reqwest::blocking::Client::builder();
+    // A network whose proxy re-signs traffic needs its own authority, named the way curl and
+    // OpenSSL take it. Only for a pinned file: the hash decides what is accepted, not the network.
+    if let (Some(path), Some(_)) = (std::env::var_os(CA_FILE_VAR).filter(|path| !path.is_empty()), expected_sha256) {
+        for authority in authorities(Path::new(&path))? {
+            client = client.add_root_certificate(authority);
+        }
+    }
+    let client = client
         // `timeout` on the blocking client bounds connect and each blocking read/write operation,
         // not the whole transfer — the streaming copy below reads 64 KiB at a time, so a live
         // download of any size is fine while a stall errors out.
@@ -77,7 +85,7 @@ fn download_verified_with_timeout(
     let resp = client
         .get(url)
         .send()
-        .map_err(|e| format!("request: {e}"))?;
+        .map_err(|e| format!("request: {}", with_cause(&e)))?;
     if !resp.status().is_success() {
         return Err(format!("unexpected status {}", resp.status()));
     }
@@ -120,6 +128,27 @@ fn download_verified_with_timeout(
 }
 
 /// Lowercase hex of a byte slice. Small and dependency-free (avoids pulling in `hex`).
+/// PEM file with certificate authorities to trust besides the built-in ones.
+const CA_FILE_VAR: &str = "SSL_CERT_FILE";
+
+fn authorities(path: &Path) -> Result<Vec<reqwest::Certificate>, String> {
+    let pem = std::fs::read(path).map_err(|e| format!("cannot read {CA_FILE_VAR} {}: {}", path.display(), e.kind()))?;
+    reqwest::Certificate::from_pem_bundle(&pem)
+        .ok()
+        .filter(|found| !found.is_empty())
+        .ok_or_else(|| format!("{CA_FILE_VAR} {} has no PEM certificate", path.display()))
+}
+
+/// An error with its innermost cause: "error sending request" alone does not say why.
+fn with_cause(error: &dyn std::error::Error) -> String {
+    let mut cause = error;
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    let (outer, inner) = (error.to_string(), cause.to_string());
+    if outer.contains(&inner) { outer } else { format!("{outer}: {inner}") }
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -132,6 +161,15 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ca_file_is_read_or_named_in_the_error() {
+        let path = std::env::temp_dir().join(format!("shogun_ca_{}.pem", std::process::id()));
+        assert!(authorities(&path).err().unwrap().contains("cannot read SSL_CERT_FILE"));
+        std::fs::write(&path, "not a certificate").unwrap();
+        assert!(authorities(&path).err().unwrap().contains("has no PEM certificate"));
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn hex_lower_encodes_bytes() {
