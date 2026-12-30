@@ -715,7 +715,7 @@ fn status() -> Outcome<()> {
     for client in CONNECTABLE {
         let mut about = connection(client).to_string();
         if let Some(own) = saved(Some(client))? {
-            about = format!("{about:<36}{own}");
+            about = format!("{about:<40}{own}");
         }
         println!("{client:<16}{about}");
     }
@@ -735,7 +735,12 @@ fn saved_line(found: &Value, now: i64) -> String {
 /// Whether a client's own settings name this server, as far as they can be read.
 fn connection(client: &str) -> &'static str {
     let text = |path: Outcome<PathBuf>| path.ok().and_then(|path| std::fs::read_to_string(path).ok());
-    let listed = text(client_settings(client)).is_some_and(|settings| names_server(client, &settings));
+    let named = text(client_settings(client)).and_then(|settings| server_command(client, &settings));
+    // Moved or removed since: the client cannot start it. A bare name is the client's PATH to search.
+    if named.as_deref().is_some_and(|command| command.starts_with('/') && !Path::new(command).is_file()) {
+        return "broken: `shogun` moved, connect again";
+    }
+    let listed = named.is_some();
     let auto = crate::hook::title(client).is_some()
         && text(hook_settings(client)).is_some_and(|settings| crate::hook::without_hooks(Some(&settings)).is_ok_and(|rest| rest.is_some()));
     match (listed, auto) {
@@ -759,11 +764,20 @@ fn client_settings(client: &str) -> Outcome<PathBuf> {
     }
 }
 
-fn names_server(client: &str, settings: &str) -> bool {
+/// The command a client's settings start this server with; empty when it is there but not readable.
+fn server_command(client: &str, settings: &str) -> Option<String> {
     if client == "codex" {
-        return settings.lines().any(|line| line.trim() == "[mcp_servers.shogunagent]");
+        let mut lines = settings.lines().map(str::trim).skip_while(|line| *line != "[mcp_servers.shogunagent]");
+        lines.next()?;
+        let command = lines
+            .take_while(|line| !line.starts_with('['))
+            .find_map(|line| line.strip_prefix("command")?.trim_start().strip_prefix('=').map(str::trim));
+        // A TOML string without escapes reads the same as a JSON one.
+        return Some(command.and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default());
     }
-    serde_json::from_str::<Value>(settings).is_ok_and(|settings| settings["mcpServers"]["shogunagent"].is_object())
+    let settings = serde_json::from_str::<Value>(settings).ok()?;
+    let entry = settings["mcpServers"]["shogunagent"].as_object()?;
+    Some(entry.get("command").and_then(Value::as_str).unwrap_or_default().to_string())
 }
 
 // --- access ----------------------------------------------------------------------------------
