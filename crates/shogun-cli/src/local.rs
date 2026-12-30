@@ -1288,6 +1288,25 @@ fn keep_listed(reply: &mut Value, tools: &Toolsets) {
     }
 }
 
+/// The next line from the client; `None` at the end. A line that cannot be used is skipped whole
+/// and says why, so one bad message does not end the connection.
+fn next_message(input: &mut impl BufRead, max: u64) -> std::io::Result<Option<Result<String, &'static str>>> {
+    let mut line = Vec::new();
+    if input.by_ref().take(max + 1).read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.len() as u64 > max {
+        while !line.ends_with(b"\n") {
+            line.clear();
+            if input.by_ref().take(max).read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+        }
+        return Ok(Some(Err("The message is over 8 MiB.")));
+    }
+    Ok(Some(String::from_utf8(line).map_err(|_| "Invalid JSON: the message is not UTF-8.")))
+}
+
 /// The stdio MCP server a client runs: every message goes to the local server under the client's
 /// own token. The server is started when it is not running, so a client works after a reboot.
 fn mcp(client: &str, tools: &Toolsets) -> Outcome<()> {
@@ -1296,13 +1315,16 @@ fn mcp(client: &str, tools: &Toolsets) -> Outcome<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     loop {
-        let mut line = String::new();
-        match input.by_ref().take(MAX_MESSAGE + 1).read_line(&mut line) {
-            Ok(0) => return Ok(()),
-            Ok(n) if n as u64 > MAX_MESSAGE => return Err("a message is over 8 MiB".into()),
-            Ok(_) => {}
-            Err(e) => return Err(format!("cannot read from the client: {}", e.kind())),
-        }
+        let line = match next_message(&mut input, MAX_MESSAGE).map_err(|e| format!("cannot read from the client: {}", e.kind()))? {
+            None => return Ok(()),
+            Some(Ok(line)) => line,
+            Some(Err(why)) => {
+                if writeln!(output, "{}", rpc_error(Value::Null, -32700, why)).and_then(|()| output.flush()).is_err() {
+                    return Ok(());
+                }
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
