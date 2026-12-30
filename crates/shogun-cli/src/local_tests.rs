@@ -213,11 +213,13 @@ fn a_record_stays_on_one_line_whatever_it_says() {
 #[test]
 fn status_reads_each_client_s_own_settings() {
     assert_eq!(parse(&["status".to_string()]), Ok(Verb::Status));
-    assert!(names_server("codex", "model = \"x\"\n[mcp_servers.shogunagent]\ncommand = \"shogun\"\n"));
-    assert!(!names_server("codex", "[mcp_servers.other]\n# [mcp_servers.shogunagent]\n"));
-    assert!(names_server("cursor", r#"{"mcpServers":{"shogunagent":{"command":"shogun"}}}"#));
-    assert!(!names_server("claude-code", r#"{"mcpServers":{"other":{}}}"#));
-    assert!(!names_server("cursor", "not json"));
+    let codex = "model = \"x\"\n[mcp_servers.shogunagent]\ncommand = \"/opt/shogun\"\nargs = []\n";
+    assert_eq!(server_command("codex", codex).as_deref(), Some("/opt/shogun"));
+    assert_eq!(server_command("codex", "[mcp_servers.shogunagent]\n[mcp_servers.b]\ncommand = \"b\"\n").as_deref(), Some(""));
+    assert_eq!(server_command("codex", "[mcp_servers.other]\n# [mcp_servers.shogunagent]\n"), None);
+    assert_eq!(server_command("cursor", r#"{"mcpServers":{"shogunagent":{"command":"shogun"}}}"#).as_deref(), Some("shogun"));
+    assert_eq!(server_command("claude-code", r#"{"mcpServers":{"other":{}}}"#), None);
+    assert_eq!(server_command("cursor", "not json"), None);
 }
 
 #[test]
