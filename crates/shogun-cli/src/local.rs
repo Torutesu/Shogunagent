@@ -522,14 +522,22 @@ impl Store {
             return Err(format!("cannot stop process {pid}"));
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        while !self.lock()?.1 {
+        loop {
+            // Held while the file goes, so it is never the one of a server started since.
+            let held = self.lock()?;
+            if held.1 {
+                let _ = std::fs::remove_file(self.path("pid"));
+                return Ok(true);
+            }
+            if self.pid().is_some_and(|now| now != pid) {
+                eprintln!("A connected client has started it again already. Close the client first to keep it stopped.");
+                return Ok(true);
+            }
             if Instant::now() > deadline {
                 return Err(format!("process {pid} is still shutting down"));
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        let _ = std::fs::remove_file(self.path("pid"));
-        Ok(true)
     }
 
     pub(crate) fn call(&self, port: u16, client: &str, path: &str, body: &Value) -> Outcome<Value> {
@@ -1255,12 +1263,19 @@ fn forward(line: &str, mut send: impl FnMut(&str, Option<&str>, &str) -> Outcome
     };
     let id = message.get("id").cloned();
     let tool = message["params"]["name"].as_str().filter(|_| method == "tools/call");
-    let reply = send(method, tool, line);
+    let mut reply = send(method, tool, line);
+    // The server ended before it answered. It may have done the work already, so only what cannot
+    // happen twice is sent again.
+    let repeats = tool.is_none() || message["params"]["arguments"]["idempotency_key"].is_string();
+    if repeats && reply.as_ref().is_ok_and(|reply| reply.status == 0) {
+        reply = send(method, tool, line);
+    }
     let id = id?;
     Some(match reply {
         Err(why) => rpc_error(id, -32000, &why),
         Ok(reply) => match serde_json::from_str::<Value>(&reply.body) {
             Ok(value) if value.get("result").is_some() || value.get("error").is_some_and(Value::is_object) => value,
+            _ if reply.status == 0 => rpc_error(id, -32000, "ShogunAgent stopped before it answered, so this may or may not have been done. It starts again with the next call."),
             _ => rpc_error(id, -32000, &format!("ShogunAgent answered HTTP {}. Run `shogun stop`, then `shogun start`.", reply.status)),
         },
     })
@@ -1292,12 +1307,22 @@ fn mcp(client: &str, tools: &Toolsets) -> Outcome<()> {
             continue;
         }
         let reply = forward(line.trim(), |method, tool, body| {
-            let port = store.ensure_running()?;
+            use std::io::ErrorKind::{BrokenPipe, ConnectionRefused, ConnectionReset};
             let token = store.secret(&token_file(client))?;
             let mut headers = vec![("Accept", "application/json"), ("Mcp-Method", method)];
             headers.extend(tool.map(|tool| ("Mcp-Name", tool)));
-            http::request_with(port, "POST", "/mcp", Some(&token), Some(body), &headers)
-                .map_err(|e| format!("Cannot reach the local ShogunAgent server ({}).", e.kind()))
+            let give_up = Instant::now() + Duration::from_secs(5);
+            loop {
+                let port = store.ensure_running()?;
+                match http::request_with(port, "POST", "/mcp", Some(&token), Some(body), &headers) {
+                    // Nothing was sent: the server is ending, and the next one takes over.
+                    Err(e) if e.kind() == ConnectionRefused && Instant::now() < give_up => std::thread::sleep(Duration::from_millis(50)),
+                    Err(e) if matches!(e.kind(), ConnectionReset | BrokenPipe) => {
+                        return Ok(http::HttpResponse { status: 0, body: String::new() })
+                    }
+                    done => return done.map_err(|e| format!("Cannot reach the local ShogunAgent server ({}).", e.kind())),
+                }
+            }
         });
         if let Some(mut reply) = reply {
             keep_listed(&mut reply, tools);
