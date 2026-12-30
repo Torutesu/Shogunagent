@@ -281,6 +281,17 @@ impl Store {
         self.dir.join(name)
     }
 
+    /// Refuse a store whose key is gone, rather than take it for none.
+    fn key_kept(&self) -> Outcome<()> {
+        if !self.path("db.key").exists() && self.path("principals").exists() {
+            return Err(format!(
+                "{} holds a store but its db.key is missing. Restore the original key file; a new key cannot open it",
+                self.dir.display()
+            ));
+        }
+        Ok(())
+    }
+
     /// Create the folder, the store key and the tokens that are missing. An existing key is never
     /// replaced: without it the store cannot be opened again.
     fn initialize(&self) -> Outcome<()> {
@@ -290,12 +301,7 @@ impl Store {
             .create(&self.dir)
             .map_err(|e| format!("cannot create {}: {}", self.dir.display(), e.kind()))?;
         owner_only(&self.dir)?;
-        if !self.path("db.key").exists() && self.path("principals").exists() {
-            return Err(format!(
-                "{} holds a store but its db.key is missing. Restore the original key file; a new key cannot open it",
-                self.dir.display()
-            ));
-        }
+        self.key_kept()?;
         for name in ["db.key", ADMIN_TOKEN].map(String::from).into_iter().chain(CLIENTS.iter().map(|c| token_file(c))) {
             let path = self.path(&name);
             if !path.exists() {
@@ -685,6 +691,7 @@ fn stop() -> Outcome<()> {
 /// What there is and whether it works, without starting or changing anything.
 fn status() -> Outcome<()> {
     let store = Store::home()?;
+    store.key_kept()?;
     if !store.path("db.key").is_file() {
         println!("No store yet in {}. `{} connect <client>` makes one.", store.dir.display(), typed());
         return Ok(());
