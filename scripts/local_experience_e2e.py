@@ -185,6 +185,9 @@ def access(home):
 def forgetting(home):
     home.run("ingest", json.dumps({"source": "cli", "actor": "agent:cli", "idempotency_key": "f1",
                                    "events": [{"content": "The Plover password hint is\u001b[2J marimba."}]}))
+    now = home.run("status")
+    check("status says it runs and what is stored", now.returncode == 0 and "running at http://127.0.0.1:" in now.stdout
+          and "newest" in now.stdout, now.stdout + now.stderr)
     listed = home.run("records", "--by", "cli")
     line = next((line for line in listed.stdout.splitlines() if "Plover" in line), "")
     check("records shows what is stored, and its text cannot drive the terminal",

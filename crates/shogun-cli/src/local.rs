@@ -1,4 +1,4 @@
-//! The user's own local server: `shogun demo`, `start`, `stop`, `connect`, `disconnect`, `access`,
+//! The user's own local server: `shogun demo`, `start`, `stop`, `status`, `connect`, `disconnect`, `access`,
 //! `records`, `forget`, `mcp` and `hook` ([`crate::hook`]).
 //!
 //! One encrypted store under `~/.shogunagent`, one `shogun-api` on loopback, one token per
@@ -30,7 +30,7 @@ use shogun_mcp::toolsets::Toolsets;
 
 use crate::http;
 
-pub const VERBS: &[&str] = &["demo", "start", "stop", "connect", "disconnect", "access", "records", "forget", "mcp", "hook"];
+pub const VERBS: &[&str] = &["demo", "start", "stop", "status", "connect", "disconnect", "access", "records", "forget", "mcp", "hook"];
 /// Clients `connect` can set up, each with its own token (its writes carry its name).
 pub const CONNECTABLE: &[&str] = &["claude-code", "codex", "cursor", "claude-desktop"];
 /// Every token in the store: the connectable clients, any other MCP client, and this CLI.
@@ -54,6 +54,7 @@ pub fn run(args: &[String]) -> ExitCode {
             Verb::Demo => demo(),
             Verb::Start => start(),
             Verb::Stop => stop(),
+            Verb::Status => status(),
             Verb::Connect { client, print, auto } => connect(client, print, auto),
             Verb::Disconnect { client } => disconnect(client),
             Verb::Access(change) => access(change),
@@ -85,6 +86,7 @@ enum Verb {
     Demo,
     Start,
     Stop,
+    Status,
     Connect { client: &'static str, print: bool, auto: bool },
     Disconnect { client: &'static str },
     /// `None` lists what each client may read; writers `None` lifts the client's limit.
@@ -125,6 +127,7 @@ fn parse(args: &[String]) -> Outcome<Verb> {
         ["demo"] => Ok(Verb::Demo),
         ["start"] => Ok(Verb::Start),
         ["stop"] => Ok(Verb::Stop),
+        ["status"] => Ok(Verb::Status),
         ["connect", name, flags @ ..] => {
             let client = known(name, CONNECTABLE)?;
             let auto = flags.contains(&"--auto");
@@ -675,6 +678,92 @@ fn stop() -> Outcome<()> {
     let store = Store::home()?;
     println!("{}", if store.stop()? { "Stopped. Your store is kept." } else { "Not running." });
     Ok(())
+}
+
+// --- status ----------------------------------------------------------------------------------
+
+/// What there is and whether it works, without starting or changing anything.
+fn status() -> Outcome<()> {
+    let store = Store::home()?;
+    if !store.path("db.key").is_file() {
+        println!("No store yet in {}. `{} connect <client>` makes one.", store.dir.display(), typed());
+        return Ok(());
+    }
+    let port = store.port();
+    match port {
+        Some(port) => println!("Server   running at http://127.0.0.1:{port} (this machine only)"),
+        None => println!("Server   not running. It starts by itself when a connected client or a command needs it"),
+    }
+    let saved = |client: Option<&str>| -> Outcome<Option<String>> {
+        let Some(port) = port else { return Ok(None) };
+        let mut asked = json!({ "principal": PRINCIPAL, "limit": 1 });
+        if let Some(client) = client {
+            asked["writer"] = json!(client);
+        }
+        let reply = operator_post(&store, port, "/v1/records/list", &asked.to_string())?;
+        let found: Value = serde_json::from_str(&reply.body).unwrap_or(Value::Null);
+        if reply.status != 200 {
+            return Err("the running server did not say what is stored. Run `shogun stop`, then `shogun start`".into());
+        }
+        Ok(Some(saved_line(&found, now_ms())))
+    };
+    println!("Store    {} (encrypted)", store.dir.display());
+    if let Some(all) = saved(None)? {
+        println!("         {all}");
+    }
+    println!();
+    for client in CONNECTABLE {
+        let mut about = connection(client).to_string();
+        if let Some(own) = saved(Some(client))? {
+            about = format!("{about:<36}{own}");
+        }
+        println!("{client:<16}{about}");
+    }
+    Ok(())
+}
+
+fn saved_line(found: &Value, now: i64) -> String {
+    match found["total"].as_u64().unwrap_or(0) {
+        0 => "nothing saved".into(),
+        total => {
+            let last = found["records"][0]["ts"].as_i64().map(|ts| format!(", newest {}", age(now.saturating_sub(ts))));
+            format!("{}{}", counted(total, "record"), last.unwrap_or_default())
+        }
+    }
+}
+
+/// Whether a client's own settings name this server, as far as they can be read.
+fn connection(client: &str) -> &'static str {
+    let text = |path: Outcome<PathBuf>| path.ok().and_then(|path| std::fs::read_to_string(path).ok());
+    let listed = text(client_settings(client)).is_some_and(|settings| names_server(client, &settings));
+    let auto = crate::hook::title(client).is_some()
+        && text(hook_settings(client)).is_some_and(|settings| crate::hook::without_hooks(Some(&settings)).is_ok_and(|rest| rest.is_some()));
+    match (listed, auto) {
+        (true, true) => "connected, automatic context on",
+        (true, false) => "connected",
+        (false, true) => "automatic context on, tools missing",
+        (false, false) => "not connected",
+    }
+}
+
+/// Where a client keeps the servers it knows.
+fn client_settings(client: &str) -> Outcome<PathBuf> {
+    match client {
+        "codex" => Ok(hook_settings(client)?.with_file_name("config.toml")),
+        // Beside `~/.claude`, but inside a folder the user chose.
+        "claude-code" if std::env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|dir| dir.is_empty()) => {
+            Ok(PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or("HOME is not set")?).join(".claude.json"))
+        }
+        "claude-code" => Ok(hook_settings(client)?.with_file_name(".claude.json")),
+        _ => config_file(client),
+    }
+}
+
+fn names_server(client: &str, settings: &str) -> bool {
+    if client == "codex" {
+        return settings.lines().any(|line| line.trim() == "[mcp_servers.shogunagent]");
+    }
+    serde_json::from_str::<Value>(settings).is_ok_and(|settings| settings["mcpServers"]["shogunagent"].is_object())
 }
 
 // --- access ----------------------------------------------------------------------------------

@@ -209,3 +209,19 @@ fn a_record_stays_on_one_line_whatever_it_says() {
         "Removed 1 record, 2 people, 1 summary."
     );
 }
+
+#[test]
+fn status_reads_each_client_s_own_settings() {
+    assert_eq!(parse(&["status".to_string()]), Ok(Verb::Status));
+    assert!(names_server("codex", "model = \"x\"\n[mcp_servers.shogunagent]\ncommand = \"shogun\"\n"));
+    assert!(!names_server("codex", "[mcp_servers.other]\n# [mcp_servers.shogunagent]\n"));
+    assert!(names_server("cursor", r#"{"mcpServers":{"shogunagent":{"command":"shogun"}}}"#));
+    assert!(!names_server("claude-code", r#"{"mcpServers":{"other":{}}}"#));
+    assert!(!names_server("cursor", "not json"));
+}
+
+#[test]
+fn status_says_how_much_is_saved_and_when() {
+    assert_eq!(saved_line(&json!({ "total": 0, "records": [] }), 0), "nothing saved");
+    assert_eq!(saved_line(&json!({ "total": 2, "records": [{ "ts": 0 }] }), 7_200_000), "2 records, newest 2h ago");
+}
