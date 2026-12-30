@@ -448,6 +448,20 @@ they share few or no words with the answer (Japanese, English and across the two
 | nomic-embed-text-v1.5 at 0.70 | 3 of the first 12, as with words only | 0 of the first 4 |
 | multilingual-e5-small at 0.63 | 15 of 28 | 7 of 22 |
 
+It gets harder as a store fills with varied text. Measured on 2026-12-28 on the model's distances alone
+(no server, no word search): the same questions with the right row in the nearest three, among 2,000
+varied English and Japanese sentences taken from this repository's documents, some of which touch the same topics.
+
+| multilingual-e5-small, model alone | right row in the nearest 3, within 0.63 | unanswerable questions with a row within 0.63 |
+|---|---:|---:|
+| 628 synthetic rows, mostly alike | 16 of 28 | 5 of 22 |
+| 2,028 varied rows | 12 of 28 | 15 of 22 |
+
+Subtracting a mean vector from questions and rows, a common correction for such a model, looked good
+on the alike rows (24 of 28 in the nearest three, 18 without) and gave 14 against 12 on the varied
+ones. At a cutoff that lets through as few unanswerable questions (6 of 22) it answered 9 against 8,
+so it was not adopted.
+
 ## What is not in this file yet
 
 - **OmniMemEval and the Mem0 harness are not run.** The rows exist with `status: "not_run"` and
