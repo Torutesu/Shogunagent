@@ -13,7 +13,7 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 - `shogun demo`, `start`, `stop`, `connect`, `disconnect` and `mcp`: a local encrypted store and its
   server without keys to create or terminals to keep open.
 - `shogun status`: whether the server runs, which clients are connected, and how much each saved and
-  when, and which one still calls a `shogun` that has moved. It starts and changes nothing.
+  when, and which one still calls a `shogun` that has moved. It also says when the disk is almost full. It starts and changes nothing.
 - `shogun connect claude-code --auto` and `shogun connect codex --auto`: hooks that add what the store
   holds about a prompt and save prompts and final answers locally. A new session in either starts from
   the last answer in the folder, whichever gave it. Opt-in; Codex asks you to trust its hooks first.

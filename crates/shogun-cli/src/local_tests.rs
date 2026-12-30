@@ -228,3 +228,9 @@ fn status_says_how_much_is_saved_and_when() {
     assert_eq!(saved_line(&json!({ "total": 0, "records": [] }), 0), "nothing saved");
     assert_eq!(saved_line(&json!({ "total": 2, "records": [{ "ts": 0 }] }), 7_200_000), "2 records, newest 2h ago");
 }
+
+#[test]
+fn a_nearly_full_disk_is_said() {
+    assert_eq!(low_space(100 << 20), None);
+    assert!(low_space(3 << 20).unwrap().starts_with("disk almost full: 3 MB free"));
+}

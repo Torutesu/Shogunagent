@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use shogun_core::search_index_compact::{FreeSpace, VolumeFreeSpace};
 use shogun_mcp::memory_api::Tool;
 use shogun_mcp::toolsets::Toolsets;
 
@@ -723,6 +724,9 @@ fn status() -> Outcome<()> {
     if let Some(all) = saved(None)? {
         println!("         {all}");
     }
+    if let Some(short) = VolumeFreeSpace::for_db(store.path("db.key")).available_bytes().and_then(low_space) {
+        println!("         {short}");
+    }
     println!();
     for client in CONNECTABLE {
         let mut about = connection(client).to_string();
@@ -732,6 +736,14 @@ fn status() -> Outcome<()> {
         println!("{client:<16}{about}");
     }
     Ok(())
+}
+
+/// Below this much free space, a write may soon be refused.
+const LOW_SPACE_MIB: u64 = 100;
+
+fn low_space(free: u64) -> Option<String> {
+    let mib = free / (1 << 20);
+    (mib < LOW_SPACE_MIB).then(|| format!("disk almost full: {mib} MB free. When it is full, nothing new is saved; what is stored stays"))
 }
 
 fn saved_line(found: &Value, now: i64) -> String {
