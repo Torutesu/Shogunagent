@@ -51,7 +51,7 @@ shogun connect codex --auto
 
 ターミナルからも使えます：`shogun recall "Kestrel deadline"`。
 
-`shogun status` で、動いているか、どのクライアントがつながっているか、最後にいつ保存したかが分かります。保存された内容は `shogun records` で確認でき、`shogun forget 42`、`--last 2h`、`--by cursor` などで消せます。消す前に対象を表示して確認します。その記録だけから作られた情報も一緒に消えます。
+`shogun status` で、動いているか、どのクライアントがつながっているか、最後にいつ保存したかが分かります。保存された内容は `shogun records` で確認でき、`shogun forget 42`、`--last 2h`、`--older-than 90d`、`--by cursor` などで消せます。消す前に対象を表示して確認します。その記録だけから作られた情報も一緒に消えます。
 
 バックアップや移動は、`shogun stop` のあとで `~/.shogunagent` フォルダーを丸ごとコピーします。ストアを開ける唯一の鍵 `db.key` も入っているので、コピーは他人の目に触れない場所に置いてください。
 

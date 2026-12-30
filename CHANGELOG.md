@@ -20,8 +20,8 @@ See [v0.3.0 release notes](docs/releases/v0.3.0.md) for downloads, upgrade guida
 - `shogun access`: limit what a connected client reads to its own records, or to those of the clients
   you name (`POST /v1/acl/limit`, `shogun acl limit`; schema V109, see docs/memory-api-mcp.md). No
   limit is set by default.
-- `shogun records` and `shogun forget`: see what is stored, and remove chosen records with what was
-  derived only from them (`POST /v1/records/list`, `/v1/records/forget`; the owner only, never a tool
+- `shogun records` and `shogun forget`: see what is stored, and remove chosen records (by id, age,
+  client or app) with what was derived only from them (`POST /v1/records/list`, `/v1/records/forget`; the owner only, never a tool
   an agent can call).
 - `install.sh`, and release builds for macOS (arm64, x86_64) and for glibc 2.35 and later.
 - `memory.recall` reports deadlines and submission formats that a source says changed

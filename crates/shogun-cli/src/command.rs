@@ -976,9 +976,9 @@ LOCAL SERVER (your own encrypted store in ~/.shogunagent; no account, no model c
     access [<client> own|all|<client>,…]
                               Show or set whose records a client reads: only its own, everything,
                               or its own and those of the clients named
-    records [<id>…] [--last 2h] [--by <client>] [--app <name>] [--limit N]
+    records [<id>…] [--last 2h] [--older-than 90d] [--by <client>] [--app <name>] [--limit N]
                               Show what is stored, newest first; an id shows that record whole
-    forget <id>… | --last 2h | --by <client> | --app <name> [--yes]
+    forget <id>… | --last 2h | --older-than 90d | --by <client> | --app <name> [--yes]
                               Remove records and what was derived only from them; asks first.
                               Several options narrow it: all of them must match
     mcp [--client <name>] [--toolset core|full|<groups>]

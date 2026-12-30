@@ -205,7 +205,7 @@ fn span_ms(text: &str) -> Option<i64> {
     text[..text.len() - 1].parse::<i64>().ok().filter(|n| *n > 0)?.checked_mul(unit)
 }
 
-/// `[<id>…] [--last 2h] [--by <client>] [--app <name>] [--limit N]` as a `/v1/records` body.
+/// `[<id>…] [--last 2h] [--older-than 90d] [--by <client>] [--app <name>] [--limit N]` as a `/v1/records` body.
 fn selection(words: &[&str], now: i64) -> Outcome<Value> {
     let mut asked = json!({ "principal": PRINCIPAL });
     let mut ids: Vec<i64> = Vec::new();
@@ -215,12 +215,17 @@ fn selection(words: &[&str], now: i64) -> Outcome<Value> {
             ids.push(id);
             continue;
         }
-        if !matches!(*word, "--last" | "--by" | "--app" | "--limit") {
-            return Err(format!("`{word}` is neither a record id nor one of --last, --by, --app, --limit"));
+        if !matches!(*word, "--last" | "--older-than" | "--by" | "--app" | "--limit") {
+            return Err(format!("`{word}` is neither a record id nor one of --last, --older-than, --by, --app, --limit"));
         }
         let value = words.next().filter(|value| !value.starts_with("--")).ok_or_else(|| format!("{word} needs a value"))?;
+        let ago = || {
+            let span = span_ms(value).ok_or_else(|| format!("{word} takes minutes, hours or days: 90m, 2h, 3d"))?;
+            Ok::<_, String>(json!(now.saturating_sub(span)))
+        };
         let (key, value) = match *word {
-            "--last" => ("from_ms", json!(now.saturating_sub(span_ms(value).ok_or("--last takes minutes, hours or days: 90m, 2h, 3d")?))),
+            "--last" => ("from_ms", ago()?),
+            "--older-than" => ("to_ms", ago()?),
             "--by" => ("writer", json!(if value.contains(':') { *value } else { known(value, CLIENTS)? })),
             "--app" => ("app", json!(value)),
             _ => ("limit", json!(value.parse::<u64>().ok().filter(|n| (1..=200).contains(n)).ok_or("--limit takes 1 to 200")?)),
