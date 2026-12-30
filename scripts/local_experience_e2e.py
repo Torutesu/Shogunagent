@@ -188,6 +188,12 @@ def forgetting(home):
     now = home.run("status")
     check("status says it runs and what is stored", now.returncode == 0 and "running at http://127.0.0.1:" in now.stdout
           and "newest" in now.stdout, now.stdout + now.stderr)
+    key, aside = home.store / "db.key", home.store / "aside"
+    key.rename(aside)
+    lost = home.run("status")
+    aside.rename(key)
+    check("a store whose key is gone is not taken for no store", lost.returncode == 1 and "db.key is missing" in lost.stderr,
+          lost.stdout + lost.stderr)
     listed = home.run("records", "--by", "cli")
     line = next((line for line in listed.stdout.splitlines() if "Plover" in line), "")
     check("records shows what is stored, and its text cannot drive the terminal",
@@ -201,6 +207,13 @@ def forgetting(home):
     check("forget removes it from every answer", done.returncode == 0 and "Removed 1 record" in done.stdout
           and "marimba" not in home.run("recall", "Plover").stdout and "marimba" not in home.run("search", "marimba").stdout
           and "Osprey" in home.run("recall", "Osprey deadline").stdout, done.stdout + done.stderr)
+    long_ago = int((time.time() - 100 * 86400) * 1000)
+    home.run("ingest", json.dumps({"source": "cli", "actor": "agent:cli", "idempotency_key": "f2", "events": [
+        {"content": "The Lapwing budget was teak.", "ts_ms": long_ago}, {"content": "The Lapwing budget is cedar."}]}))
+    aged = home.run("forget", "--older-than", "90d", "--yes")
+    left = home.run("records", "--by", "cli").stdout
+    check("forget --older-than removes the old and keeps the new", "Removed 1 record" in aged.stdout and "teak" not in left
+          and "cedar" in left, aged.stdout + aged.stderr + left)
     typo = home.run("forget", "--bye", "codex", "--yes")
     check("forget refuses what it does not understand", typo.returncode == 2 and "--bye" in typo.stderr, typo.stderr)
 

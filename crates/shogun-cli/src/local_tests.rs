@@ -183,10 +183,11 @@ fn the_bridge_lists_the_core_tools_unless_told_otherwise() {
 #[test]
 fn a_selection_is_read_whole_or_refused() {
     let read = |words: &[&str]| selection(words, 10_000_000);
+    assert_eq!(read(&["--older-than", "1h"]).unwrap(), json!({ "principal": "local", "to_ms": 6_400_000 }));
     assert_eq!(read(&["42", "7", "--last", "2h"]).unwrap(), json!({ "principal": "local", "ids": [42, 7], "from_ms": 2_800_000 }));
     assert_eq!(read(&["--by", "codex", "--app", "Slack"]).unwrap(), json!({ "principal": "local", "writer": "codex", "app": "Slack" }));
     for bad in [
-        &["--last"][..], &["--last", "2"], &["--last", "-2h"], &["--last", "h"], &["--last", "2時"], &["--by", "codx"], &["--by", "--app"],
+        &["--last"][..], &["--older-than"], &["--older-than", "90"], &["--last", "2"], &["--last", "-2h"], &["--last", "h"], &["--last", "2時"], &["--by", "codx"], &["--by", "--app"],
         &["-4"], &["0"], &["all"], &["--limit", "0"],
     ] {
         assert!(read(bad).is_err(), "{bad:?}");
