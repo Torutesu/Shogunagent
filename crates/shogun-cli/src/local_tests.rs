@@ -234,3 +234,35 @@ fn a_nearly_full_disk_is_said() {
     assert_eq!(low_space(100 << 20), None);
     assert!(low_space(3 << 20).unwrap().starts_with("disk almost full: 3 MB free"));
 }
+
+#[test]
+fn a_call_the_server_did_not_answer_is_repeated_only_when_it_cannot_happen_twice() {
+    let sent = |line: &str| {
+        let mut times = 0;
+        let reply = forward(line, |_, _, _| {
+            times += 1;
+            Ok(match times {
+                1 => http::HttpResponse { status: 0, body: String::new() },
+                _ => http::HttpResponse { status: 200, body: r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.into() },
+            })
+        });
+        (times, reply.unwrap()["error"]["message"].as_str().map(String::from))
+    };
+    let keyed = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory.ingest","arguments":{"idempotency_key":"k"}}}"#;
+    assert_eq!(sent(keyed), (2, None));
+    assert_eq!(sent(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#), (2, None));
+    let (times, why) = sent(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"actions.run","arguments":{}}}"#);
+    assert_eq!(times, 1);
+    assert!(why.unwrap().contains("may or may not have been done"));
+}
+
+#[test]
+fn a_message_that_cannot_be_used_is_skipped_and_the_next_one_is_read() {
+    let mut input = &b"\xff\xfe\nfirst\n123456789012345678901234567890\nlast"[..];
+    let mut next = || next_message(&mut input, 10).unwrap();
+    assert!(next().unwrap().is_err());
+    assert_eq!(next().unwrap().unwrap(), "first\n");
+    assert!(next().unwrap().is_err());
+    assert_eq!(next().unwrap().unwrap(), "last");
+    assert!(next().is_none());
+}

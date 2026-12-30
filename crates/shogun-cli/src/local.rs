@@ -522,14 +522,22 @@ impl Store {
             return Err(format!("cannot stop process {pid}"));
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        while !self.lock()?.1 {
+        loop {
+            // Held while the file goes, so it is never the one of a server started since.
+            let held = self.lock()?;
+            if held.1 {
+                let _ = std::fs::remove_file(self.path("pid"));
+                return Ok(true);
+            }
+            if self.pid().is_some_and(|now| now != pid) {
+                eprintln!("A connected client has started it again already. Close the client first to keep it stopped.");
+                return Ok(true);
+            }
             if Instant::now() > deadline {
                 return Err(format!("process {pid} is still shutting down"));
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        let _ = std::fs::remove_file(self.path("pid"));
-        Ok(true)
     }
 
     pub(crate) fn call(&self, port: u16, client: &str, path: &str, body: &Value) -> Outcome<Value> {
@@ -1255,12 +1263,19 @@ fn forward(line: &str, mut send: impl FnMut(&str, Option<&str>, &str) -> Outcome
     };
     let id = message.get("id").cloned();
     let tool = message["params"]["name"].as_str().filter(|_| method == "tools/call");
-    let reply = send(method, tool, line);
+    let mut reply = send(method, tool, line);
+    // The server ended before it answered. It may have done the work already, so only what cannot
+    // happen twice is sent again.
+    let repeats = tool.is_none() || message["params"]["arguments"]["idempotency_key"].is_string();
+    if repeats && reply.as_ref().is_ok_and(|reply| reply.status == 0) {
+        reply = send(method, tool, line);
+    }
     let id = id?;
     Some(match reply {
         Err(why) => rpc_error(id, -32000, &why),
         Ok(reply) => match serde_json::from_str::<Value>(&reply.body) {
             Ok(value) if value.get("result").is_some() || value.get("error").is_some_and(Value::is_object) => value,
+            _ if reply.status == 0 => rpc_error(id, -32000, "ShogunAgent stopped before it answered, so this may or may not have been done. It starts again with the next call."),
             _ => rpc_error(id, -32000, &format!("ShogunAgent answered HTTP {}. Run `shogun stop`, then `shogun start`.", reply.status)),
         },
     })
@@ -1273,6 +1288,25 @@ fn keep_listed(reply: &mut Value, tools: &Toolsets) {
     }
 }
 
+/// The next line from the client; `None` at the end. A line that cannot be used is skipped whole
+/// and says why, so one bad message does not end the connection.
+fn next_message(input: &mut impl BufRead, max: u64) -> std::io::Result<Option<Result<String, &'static str>>> {
+    let mut line = Vec::new();
+    if input.by_ref().take(max + 1).read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.len() as u64 > max {
+        while !line.ends_with(b"\n") {
+            line.clear();
+            if input.by_ref().take(max).read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+        }
+        return Ok(Some(Err("The message is over 8 MiB.")));
+    }
+    Ok(Some(String::from_utf8(line).map_err(|_| "Invalid JSON: the message is not UTF-8.")))
+}
+
 /// The stdio MCP server a client runs: every message goes to the local server under the client's
 /// own token. The server is started when it is not running, so a client works after a reboot.
 fn mcp(client: &str, tools: &Toolsets) -> Outcome<()> {
@@ -1281,23 +1315,36 @@ fn mcp(client: &str, tools: &Toolsets) -> Outcome<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     loop {
-        let mut line = String::new();
-        match input.by_ref().take(MAX_MESSAGE + 1).read_line(&mut line) {
-            Ok(0) => return Ok(()),
-            Ok(n) if n as u64 > MAX_MESSAGE => return Err("a message is over 8 MiB".into()),
-            Ok(_) => {}
-            Err(e) => return Err(format!("cannot read from the client: {}", e.kind())),
-        }
+        let line = match next_message(&mut input, MAX_MESSAGE).map_err(|e| format!("cannot read from the client: {}", e.kind()))? {
+            None => return Ok(()),
+            Some(Ok(line)) => line,
+            Some(Err(why)) => {
+                if writeln!(output, "{}", rpc_error(Value::Null, -32700, why)).and_then(|()| output.flush()).is_err() {
+                    return Ok(());
+                }
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
         let reply = forward(line.trim(), |method, tool, body| {
-            let port = store.ensure_running()?;
+            use std::io::ErrorKind::{BrokenPipe, ConnectionRefused, ConnectionReset};
             let token = store.secret(&token_file(client))?;
             let mut headers = vec![("Accept", "application/json"), ("Mcp-Method", method)];
             headers.extend(tool.map(|tool| ("Mcp-Name", tool)));
-            http::request_with(port, "POST", "/mcp", Some(&token), Some(body), &headers)
-                .map_err(|e| format!("Cannot reach the local ShogunAgent server ({}).", e.kind()))
+            let give_up = Instant::now() + Duration::from_secs(5);
+            loop {
+                let port = store.ensure_running()?;
+                match http::request_with(port, "POST", "/mcp", Some(&token), Some(body), &headers) {
+                    // Nothing was sent: the server is ending, and the next one takes over.
+                    Err(e) if e.kind() == ConnectionRefused && Instant::now() < give_up => std::thread::sleep(Duration::from_millis(50)),
+                    Err(e) if matches!(e.kind(), ConnectionReset | BrokenPipe) => {
+                        return Ok(http::HttpResponse { status: 0, body: String::new() })
+                    }
+                    done => return done.map_err(|e| format!("Cannot reach the local ShogunAgent server ({}).", e.kind())),
+                }
+            }
         });
         if let Some(mut reply) = reply {
             keep_listed(&mut reply, tools);
